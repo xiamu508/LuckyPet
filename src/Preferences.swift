@@ -44,6 +44,8 @@ struct Preferences: Codable {
     var showMouseBattery: Bool = false
     var batteryDeviceID: String? = nil
     var batteryDeviceName: String? = nil
+    /// 所有已连接设备电量降至 30% 及以下时发送通知（不限于菜单栏选中设备）。
+    var lowBatteryAlertEnabled: Bool = true
     /// 指定桌宠所在的显示器；nil 表示跟随当前所在显示器。
     var preferredDisplayID: UInt32? = nil
 
@@ -58,7 +60,7 @@ struct Preferences: Codable {
         case quietHoursEnabled, quietStart, quietEnd, nightSilenceEnabled, nightStart, nightEnd
         case showSystemNotification, playSound, petScale, alwaysOnTop, randomActionsEnabled
         case clickMessages, launchAtLogin, showMouseBattery, preferredDisplayID
-        case batteryDeviceID, batteryDeviceName
+        case batteryDeviceID, batteryDeviceName, lowBatteryAlertEnabled
         case lastPositionX, lastPositionY
     }
 
@@ -86,6 +88,7 @@ struct Preferences: Codable {
         showMouseBattery = try c.decodeIfPresent(Bool.self, forKey: .showMouseBattery) ?? showMouseBattery
         batteryDeviceID = try c.decodeIfPresent(String.self, forKey: .batteryDeviceID)
         batteryDeviceName = try c.decodeIfPresent(String.self, forKey: .batteryDeviceName)
+        lowBatteryAlertEnabled = try c.decodeIfPresent(Bool.self, forKey: .lowBatteryAlertEnabled) ?? lowBatteryAlertEnabled
         preferredDisplayID = try c.decodeIfPresent(UInt32.self, forKey: .preferredDisplayID)
         lastPositionX = try c.decodeIfPresent(Double.self, forKey: .lastPositionX)
         lastPositionY = try c.decodeIfPresent(Double.self, forKey: .lastPositionY)

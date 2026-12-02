@@ -24,6 +24,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var breakLabel: NSTextField!
     private var displayPopup: NSPopUpButton!
     private var mouseBatteryToggle: NSButton?
+    private var lowBatteryAlertToggle: NSButton?
     private var batterySelectionLabel: NSTextField?
     var onManageBattery: (() -> Void)?
 
@@ -31,12 +32,18 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         prefs?.batteryDeviceID = updated.batteryDeviceID
         prefs?.batteryDeviceName = updated.batteryDeviceName
         updateMouseBatteryVisibility(updated.showMouseBattery)
+        updateLowBatteryAlert(updated.lowBatteryAlertEnabled)
         batterySelectionLabel?.stringValue = "当前设备：\(updated.batteryDeviceName ?? "MCHOSE A5 Pro Max")"
     }
 
     func updateMouseBatteryVisibility(_ visible: Bool) {
         prefs?.showMouseBattery = visible
         mouseBatteryToggle?.state = visible ? .on : .off
+    }
+
+    func updateLowBatteryAlert(_ enabled: Bool) {
+        prefs?.lowBatteryAlertEnabled = enabled
+        lowBatteryAlertToggle?.state = enabled ? .on : .off
     }
 
     func show(prefs: Preferences,
@@ -398,16 +405,19 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let toggle = switchToggle("菜单栏显示设备电量", on: prefs.showMouseBattery,
                                   action: #selector(toggleMouseBattery(_:)))
         mouseBatteryToggle = toggle
+        let lowAlertToggle = switchToggle("所有已连接设备电量 ≤30% 时通知", on: prefs.lowBatteryAlertEnabled,
+                                          action: #selector(toggleLowBatteryAlert(_:)))
+        lowBatteryAlertToggle = lowAlertToggle
         let selected = label("当前设备：\(prefs.batteryDeviceName ?? "MCHOSE A5 Pro Max")", size: 12)
         selected.lineBreakMode = .byTruncatingMiddle
         batterySelectionLabel = selected
         let manage = NSButton(title: "选择 / 连接设备…", target: self, action: #selector(manageBattery))
         manage.bezelStyle = .rounded
-        let hint = label("支持鼠标、蓝牙键盘、手柄、耳机；电量以设备实际提供为准。", size: 11,
+        let hint = label("支持鼠标、蓝牙键盘、手柄、耳机；电量以设备实际提供为准，所有已连接设备降至 30% 及以下时自动提醒。", size: 11,
                          color: .secondaryLabelColor)
         hint.maximumNumberOfLines = 2
         hint.lineBreakMode = .byWordWrapping
-        return cardContainer("设备与电量", rows: [toggle, selected, manage, hint])
+        return cardContainer("设备与电量", rows: [toggle, lowAlertToggle, selected, manage, hint])
     }
 
     @objc private func manageBattery() { onManageBattery?() }
@@ -417,9 +427,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         v.orientation = .vertical
         v.alignment = .leading
         v.spacing = 3
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.3.1"
+        let ver = label("LuckyPet v\(version)", size: 10, weight: .medium, color: .secondaryLabelColor)
         let a = label("动画素材来自开源项目 MerZlin/dsh-pet-indesktop（MIT 许可）", size: 10, color: .tertiaryLabelColor)
         let b = label("角色形象「LuckyPet」源自社区创作；本程序完全本地运行，不联网、不上传数据。",
                       size: 10, color: .tertiaryLabelColor)
+        v.addArrangedSubview(ver)
         v.addArrangedSubview(a)
         v.addArrangedSubview(b)
         return v
@@ -458,6 +471,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
     @objc private func toggleMouseBattery(_ b: NSButton) {
         commit { $0.showMouseBattery = (b.state == .on) }
+    }
+    @objc private func toggleLowBatteryAlert(_ b: NSButton) {
+        commit { $0.lowBatteryAlertEnabled = (b.state == .on) }
     }
     @objc private func toggleLaunch(_ b: NSButton) {
         commit { $0.launchAtLogin = (b.state == .on) }

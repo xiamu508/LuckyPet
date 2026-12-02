@@ -7,18 +7,22 @@ final class BatteryDevicesWindowController: NSObject, NSWindowDelegate {
     private let monitor: DeviceBatteryMonitor
     private let selectDevice: (BatteryDevice) -> Void
     private let toggleEnabled: () -> Void
+    private let toggleLowBatteryAlert: (() -> Void)?
     private var list: NSStackView?
     private var statusLabel: NSTextField?
     private var selectedLabel: NSTextField?
     private var enabledButton: NSButton?
+    private var lowBatteryAlertButton: NSButton?
     private var scanButton: NSButton?
     private var refreshButton: NSButton?
 
     init(monitor: DeviceBatteryMonitor, selectDevice: @escaping (BatteryDevice) -> Void,
-         toggleEnabled: @escaping () -> Void) {
+         toggleEnabled: @escaping () -> Void,
+         toggleLowBatteryAlert: (() -> Void)? = nil) {
         self.monitor = monitor
         self.selectDevice = selectDevice
         self.toggleEnabled = toggleEnabled
+        self.toggleLowBatteryAlert = toggleLowBatteryAlert
     }
 
     func show() {
@@ -34,11 +38,12 @@ final class BatteryDevicesWindowController: NSObject, NSWindowDelegate {
     func update() {
         guard window?.isVisible == true, let list else { return }
         enabledButton?.state = monitor.isEnabled ? .on : .off
+        lowBatteryAlertButton?.state = monitor.lowBatteryAlertEnabled ? .on : .off
         selectedLabel?.stringValue = "菜单栏当前设备：\(monitor.selectedDevice.name)"
         statusLabel?.stringValue = monitor.bluetooth.status
         scanButton?.title = monitor.bluetooth.isScanning ? "扫描中…" : "扫描附近设备"
         scanButton?.isEnabled = !monitor.bluetooth.isScanning
-        refreshButton?.isEnabled = !monitor.bluetooth.isRefreshing && !monitor.mouse.isRefreshing
+        refreshButton?.isEnabled = !monitor.bluetooth.isRefreshing && !monitor.mouse.isRefreshing && !monitor.keyboard.isRefreshing
         for view in list.arrangedSubviews { list.removeArrangedSubview(view); view.removeFromSuperview() }
         for device in monitor.devices { list.addArrangedSubview(deviceRow(device)) }
         for view in list.arrangedSubviews { view.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true }
@@ -70,11 +75,17 @@ final class BatteryDevicesWindowController: NSObject, NSWindowDelegate {
             root.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -18)
         ])
         root.addArrangedSubview(label("设备与电量", size: 22, weight: .semibold))
-        let subtitle = label("选择菜单栏显示的设备，也可以查看其他设备的电量。", size: 12, secondary: true)
+        let subtitle = label("选择菜单栏显示的设备；开启低电量通知后，所有已连接设备降至 30% 及以下都会提醒。", size: 12, secondary: true)
+        subtitle.preferredMaxLayoutWidth = 560
+        subtitle.maximumNumberOfLines = 2
+        subtitle.lineBreakMode = .byWordWrapping
         root.addArrangedSubview(subtitle)
         let toggle = NSButton(checkboxWithTitle: "菜单栏显示设备电量", target: self, action: #selector(toggle))
         enabledButton = toggle
         root.addArrangedSubview(toggle)
+        let lowAlert = NSButton(checkboxWithTitle: "所有已连接设备电量 ≤30% 时通知", target: self, action: #selector(toggleLowAlert))
+        lowBatteryAlertButton = lowAlert
+        root.addArrangedSubview(lowAlert)
         let selected = label("", size: 12, secondary: true)
         selected.lineBreakMode = .byTruncatingMiddle
         selectedLabel = selected
@@ -135,7 +146,8 @@ final class BatteryDevicesWindowController: NSObject, NSWindowDelegate {
     }
 
     private func deviceRow(_ device: BatteryDevice) -> NSView {
-        let box = BatterySurfaceView(card: true, selected: device.id == monitor.selectedID)
+        let isSelected = device.id == monitor.effectiveSelectedID
+        let box = BatterySurfaceView(card: true, selected: isSelected)
         let row = NSStackView()
         row.orientation = .horizontal
         row.distribution = .fill
@@ -150,7 +162,7 @@ final class BatteryDevicesWindowController: NSObject, NSWindowDelegate {
             row.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -12)
         ])
         let icon = NSImageView(image: NSImage(systemSymbolName: device.symbol, accessibilityDescription: device.kind) ?? NSImage())
-        icon.contentTintColor = device.id == monitor.selectedID ? .controlAccentColor : .secondaryLabelColor
+        icon.contentTintColor = isSelected ? .controlAccentColor : .secondaryLabelColor
         icon.widthAnchor.constraint(equalToConstant: 26).isActive = true
         row.addArrangedSubview(icon)
         let details = NSStackView()
@@ -161,9 +173,17 @@ final class BatteryDevicesWindowController: NSObject, NSWindowDelegate {
         let name = label(device.name, size: 13, weight: .semibold)
         name.lineBreakMode = .byTruncatingTail
         details.addArrangedSubview(name)
-        details.addArrangedSubview(label(device.detail, size: 11, secondary: true))
-        let source = device.id == BatteryDevice.mouseID ? "有线 / 2.4G 接收器" :
-            device.id.hasPrefix("gc:") ? "系统手柄 · 本次连接" : device.id.hasPrefix("ble:") ? "低功耗蓝牙" : "已配对蓝牙"
+        let detailLabel = label(device.detail, size: 11, secondary: true)
+        if device.connection == .connected, !device.isStale, let reading = device.reading,
+           !reading.charging, reading.percent <= LowBatteryAlertTracker.defaultThreshold {
+            detailLabel.textColor = reading.percent <= 15 ? .systemRed : .systemOrange
+        }
+        details.addArrangedSubview(detailLabel)
+        let source = device.source ?? (
+            BatteryDevice.isDedicatedHID(device.id) ? "有线 / 2.4G / 蓝牙" :
+            device.id.hasPrefix("gc:") ? "系统手柄 · 本次连接" :
+            device.id.hasPrefix("ble:") ? "低功耗蓝牙" : "已配对蓝牙"
+        )
         details.addArrangedSubview(label(source, size: 10, secondary: true))
         if !device.components.isEmpty { details.addArrangedSubview(label(device.components.joined(separator: " · "), size: 11, secondary: true)) }
         if let reading = device.reading {
@@ -183,9 +203,9 @@ final class BatteryDevicesWindowController: NSObject, NSWindowDelegate {
         actions.orientation = .vertical
         actions.distribution = .fill
         actions.spacing = 6
-        let choose = button(device.id == monitor.selectedID ? "已选中" : "显示电量", action: #selector(choose(_:)))
+        let choose = button(isSelected ? "已选中" : "显示电量", action: #selector(choose(_:)))
         choose.identifier = NSUserInterfaceItemIdentifier(device.id)
-        choose.isEnabled = device.id != monitor.selectedID
+        choose.isEnabled = !isSelected
         actions.addArrangedSubview(choose)
         if device.id.hasPrefix("bt:") || device.id.hasPrefix("ble:") {
             let connect = button(device.connection == .connecting ? "连接中…" : "连接", action: #selector(connect(_:)))
@@ -224,6 +244,13 @@ final class BatteryDevicesWindowController: NSObject, NSWindowDelegate {
         if let id = sender.identifier?.rawValue { monitor.bluetooth.connect(id) }
     }
     @objc private func toggle() { toggleEnabled() }
+    @objc private func toggleLowAlert() {
+        if let toggleLowBatteryAlert {
+            toggleLowBatteryAlert()
+        } else {
+            monitor.setLowBatteryAlertEnabled(!monitor.lowBatteryAlertEnabled)
+        }
+    }
     @objc private func refresh() { monitor.refresh() }
     @objc private func scan() { monitor.bluetooth.scan() }
     @objc private func openBluetooth() {

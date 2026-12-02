@@ -18,7 +18,11 @@ struct MouseBatteryIntegrationTests {
             let menu = status.menu!
             delegate.menuNeedsUpdate(menu)
             let toggle = menu.items.first { $0.title == "显示设备电量" }!
-            precondition(toggle.state == .off && !monitor.isEnabled)
+            let lowAlertMenu = menu.items.first { $0.title == "低电量通知（≤30%）" }!
+            precondition(toggle.state == .off && lowAlertMenu.state == .on && monitor.isEnabled,
+                         "默认开启全设备低电量通知时，即使不显示托盘电量也会监控鼠标")
+            precondition(app.sendAction(lowAlertMenu.action!, to: lowAlertMenu.target, from: lowAlertMenu))
+            precondition(!monitor.isEnabled && !Preferences.load().lowBatteryAlertEnabled)
             precondition(app.sendAction(toggle.action!, to: toggle.target, from: toggle))
             precondition(monitor.isEnabled && status.length == 34)
             precondition(status.button?.image?.size == NSSize(width: 30, height: 22))
@@ -39,7 +43,9 @@ struct MouseBatteryIntegrationTests {
                 let window: NSWindow = property("window", of: controller)
                 let checkbox = descendants(window.contentView!).compactMap { $0 as? NSButton }
                     .first { $0.title == "菜单栏显示设备电量" }!
-                precondition(checkbox.state == .on)
+                let lowAlertCheckbox = descendants(window.contentView!).compactMap { $0 as? NSButton }
+                    .first { $0.title == "所有已连接设备电量 ≤30% 时通知" }!
+                precondition(checkbox.state == .on && lowAlertCheckbox.state == .off)
                 checkbox.performClick(nil)
                 precondition(!monitor.isEnabled && monitor.nextRefreshDate == nil)
                 precondition(!Preferences.load().showMouseBattery)
@@ -52,6 +58,9 @@ struct MouseBatteryIntegrationTests {
                 let enable = menu.items.first { $0.title == toggle.title }!
                 precondition(app.sendAction(enable.action!, to: enable.target, from: enable))
                 precondition(checkbox.state == .on && Preferences.load().showMouseBattery)
+                let enableLowAlert = menu.items.first { $0.title == "低电量通知（≤30%）" }!
+                precondition(app.sendAction(enableLowAlert.action!, to: enableLowAlert.target, from: enableLowAlert))
+                precondition(lowAlertCheckbox.state == .on && Preferences.load().lowBatteryAlertEnabled)
                 let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
                 if let scroll = descendants(window.contentView!).first(where: { $0 is NSScrollView }) as? NSScrollView {
                     scroll.contentView.scroll(to: .zero)

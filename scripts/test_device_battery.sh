@@ -6,7 +6,7 @@ OUT="$PWD/inspection/device-battery"
 CACHE="$PWD/.cache/swift"
 mkdir -p "$OUT" "$CACHE"
 swiftc -swift-version 5 -module-cache-path "$CACHE" \
-    src/MouseBattery.swift src/HIDReportDescriptor.swift src/MouseBatteryMonitor.swift \
+    src/MouseBattery.swift src/KeyboardBattery.swift src/HIDReportDescriptor.swift src/MouseBatteryMonitor.swift \
     src/BatteryDevice.swift src/BluetoothBatteryService.swift src/DeviceBatteryMonitor.swift \
     src/BatteryDevicesWindow.swift src/Preferences.swift tests/DeviceBatteryTests.swift \
     -framework Cocoa -framework IOKit -framework CoreBluetooth -framework IOBluetooth \

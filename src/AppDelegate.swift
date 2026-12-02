@@ -4,7 +4,7 @@ import UserNotifications
 import ServiceManagement
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
 
     private var pet: PetWindow!
     private var library: ClipLibrary!
@@ -14,7 +14,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var statusItem: NSStatusItem!
     private let mouseBattery = MouseBatteryMonitor()
-    private lazy var deviceBattery = DeviceBatteryMonitor(mouse: mouseBattery, bluetooth: BluetoothBatteryService())
+    private let keyboardBattery: MouseBatteryMonitor = {
+        let service = MCHOSEKeyboardBatteryService()
+        return MouseBatteryMonitor { service.readBattery(completion: $0) }
+    }()
+    private lazy var deviceBattery = DeviceBatteryMonitor(mouse: mouseBattery, keyboard: keyboardBattery, bluetooth: BluetoothBatteryService())
     private var batteryDevicesWindow: BatteryDevicesWindowController?
     private var idleTimer: Timer?
     private var hidePet = false
@@ -55,16 +59,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         reminder.start()
 
+        requestNotificationPermission()
         buildStatusItem()
         deviceBattery.onChange = { [weak self] in
             self?.updateStatusIcon()
             self?.batteryDevicesWindow?.update()
         }
+        deviceBattery.onLowBatteryAlerts = { [weak self] alerts in
+            self?.deliverLowBatteryAlerts(alerts)
+        }
         deviceBattery.configure(enabled: prefs.showMouseBattery, selectedID: prefs.batteryDeviceID,
-                                selectedName: prefs.batteryDeviceName)
+                                selectedName: prefs.batteryDeviceName,
+                                lowBatteryAlertEnabled: prefs.lowBatteryAlertEnabled)
         settings.onManageBattery = { [weak self] in self?.actionManageBattery() }
         scheduleIdleActions()
-        requestNotificationPermission()
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(screenChanged),
@@ -361,6 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         deviceBattery.setEnabled(false)
+        deviceBattery.setLowBatteryAlertEnabled(false)
         deviceBattery.setBrowsing(false)
         if let pet {
             prefs?.lastPositionX = pet.frame.minX
@@ -408,12 +417,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateStatusIcon() {
         guard let statusItem, let button = statusItem.button, let prefs else { return }
+        let lowDevices = prefs.lowBatteryAlertEnabled ? deviceBattery.lowBatteryDevices : []
+        let hasLowBattery = !lowDevices.isEmpty
         statusItem.length = prefs.showMouseBattery ? 34 : NSStatusItem.squareLength
         button.image = PetStatusIcon.image(showBattery: prefs.showMouseBattery,
                                           reading: deviceBattery.reading,
-                                          stale: deviceBattery.isStale)
+                                          stale: deviceBattery.isStale,
+                                          lowBattery: hasLowBattery)
         button.imagePosition = .imageOnly
-        button.toolTip = prefs.showMouseBattery ? deviceBattery.toolTip : "LuckyPet · 久坐提醒"
+        if prefs.showMouseBattery {
+            button.toolTip = deviceBattery.toolTip
+        } else {
+            if !lowDevices.isEmpty {
+                let summary = lowDevices.compactMap { d in d.reading.map { "\(d.name) \($0.percent)%" } }.joined(separator: "、")
+                button.toolTip = "LuckyPet · 久坐提醒\n低电量设备：\(summary)"
+            } else {
+                button.toolTip = "LuckyPet · 久坐提醒"
+            }
+        }
         button.setAccessibilityLabel(prefs.showMouseBattery ? deviceBattery.statusText : "LuckyPet · 桌宠")
     }
 
@@ -451,6 +472,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let batteryToggle = item("显示设备电量", #selector(actionToggleMouseBattery), "")
         batteryToggle.state = prefs.showMouseBattery ? .on : .off
         menu.addItem(batteryToggle)
+        let lowBatteryToggle = item("低电量通知（≤30%）", #selector(actionToggleLowBatteryAlert), "")
+        lowBatteryToggle.state = prefs.lowBatteryAlertEnabled ? .on : .off
+        menu.addItem(lowBatteryToggle)
         menu.addItem(item("设备与电量…", #selector(actionManageBattery), ""))
         if prefs.showMouseBattery {
             let batteryStatus = NSMenuItem(title: deviceBattery.statusText, action: nil, keyEquivalent: "")
@@ -587,6 +611,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateStatusIcon()
     }
 
+    @objc private func actionToggleLowBatteryAlert() {
+        prefs.lowBatteryAlertEnabled.toggle()
+        prefs.save()
+        pet.prefs.lowBatteryAlertEnabled = prefs.lowBatteryAlertEnabled
+        settings.updateLowBatteryAlert(prefs.lowBatteryAlertEnabled)
+        deviceBattery.setLowBatteryAlertEnabled(prefs.lowBatteryAlertEnabled)
+        updateStatusIcon()
+        batteryDevicesWindow?.update()
+    }
+
     @objc private func actionRefreshMouseBattery() {
         deviceBattery.refresh()
     }
@@ -602,8 +636,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.prefs.save()
                     self.pet.prefs = self.prefs
                     self.settings.updateBatterySelection(self.prefs)
-                    self.deviceBattery.configure(enabled: true, selectedID: device.id, selectedName: device.name)
-                }, toggleEnabled: { [weak self] in self?.actionToggleMouseBattery() })
+                    self.deviceBattery.configure(enabled: true, selectedID: device.id, selectedName: device.name,
+                                                 lowBatteryAlertEnabled: self.prefs.lowBatteryAlertEnabled)
+                },
+                toggleEnabled: { [weak self] in self?.actionToggleMouseBattery() },
+                toggleLowBatteryAlert: { [weak self] in self?.actionToggleLowBatteryAlert() })
         }
         batteryDevicesWindow?.show()
     }
@@ -683,8 +720,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                           newPrefs.save()
                           self.reminder.prefs = newPrefs
                           self.deviceBattery.configure(enabled: newPrefs.showMouseBattery, selectedID: newPrefs.batteryDeviceID,
-                                                       selectedName: newPrefs.batteryDeviceName)
+                                                       selectedName: newPrefs.batteryDeviceName,
+                                                       lowBatteryAlertEnabled: newPrefs.lowBatteryAlertEnabled)
                           self.updateStatusIcon()
+                          self.batteryDevicesWindow?.update()
                           if abs(oldScale - newPrefs.petScale) > 0.001 {
                               if !self.pet.isReminderActive { self.pet.applyGeometry() }
                           }
@@ -728,31 +767,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func deliverLowBatteryAlerts(_ alerts: [LowBatteryAlert]) {
+        guard !alerts.isEmpty else { return }
+        updateStatusIcon()
+        for alert in alerts {
+            NSLog("[Pet] 低电量通知: %@ %d%%", alert.deviceName, alert.percent)
+            sendNotification(title: alert.notificationTitle,
+                             body: alert.notificationBody,
+                             identifier: "low-battery-\(alert.deviceID)")
+        }
+        if prefs.playSound {
+            NSSound(named: NSSound.Name("Glass"))?.play()
+        }
+        if !hidePet {
+            let bubbleText: String
+            if alerts.count == 1, let first = alerts.first {
+                bubbleText = "主人，\(first.deviceName) 电量只剩 \(first.percent)% 啦，记得充电喵～"
+            } else {
+                let summary = alerts.map { "\($0.deviceName)（\($0.percent)%）" }.joined(separator: "、")
+                bubbleText = "主人，\(summary) 电量不足 30% 啦，记得充电喵～"
+            }
+            pet.showReminder(text: bubbleText, duration: TimeInterval(prefs.breakSeconds))
+        }
+    }
+
     private func requestNotificationPermission() {
         guard Bundle.main.bundleIdentifier != nil else { return }
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, err in
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, err in
             if let err { NSLog("[Pet] 通知授权失败: \(err.localizedDescription)") }
             NSLog("[Pet] 通知授权 granted=\(granted)")
         }
     }
 
-    private func sendNotification(title: String, body: String) {
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+
+    private func sendNotification(title: String, body: String, identifier: String = UUID().uuidString) {
         if Bundle.main.bundleIdentifier != nil {
             let content = UNMutableNotificationContent()
             content.title = title
             content.body = body
             content.sound = prefs.playSound ? .default : nil
-            let req = UNNotificationRequest(identifier: UUID().uuidString,
+            let req = UNNotificationRequest(identifier: identifier,
                                             content: content, trigger: nil)
             UNUserNotificationCenter.current().add(req) { err in
                 if let err { NSLog("[Pet] 通知投递失败: \(err.localizedDescription)") }
             }
         } else {
             // 无 bundle 环境（开发调试）退化到 osascript
-            let esc = body.replacingOccurrences(of: "\"", with: "\\\"")
+            let escTitle = title.replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            let escBody = body.replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            p.arguments = ["-e", "display notification \"\(esc)\" with title \"\(title)\""]
+            p.arguments = ["-e", "display notification \"\(escBody)\" with title \"\(escTitle)\""]
             try? p.run()
         }
     }

@@ -73,20 +73,34 @@ struct MouseBatteryTests {
         precondition(empty.reading == nil && empty.statusText.contains("未获取"))
         empty.setEnabled(false)
 
+        // 验证低电量红色图标（无论是否显示菜单栏电量数字，均以非模板红标渲染）。
+        let normalIcon = PetStatusIcon.image(showBattery: false, reading: nil, stale: false, lowBattery: false)
+        let redFishIcon = PetStatusIcon.image(showBattery: false, reading: nil, stale: false, lowBattery: true)
+        let lowReading = BatteryReading(percent: 20, charging: false, timestamp: Date(), productName: "MCHOSE", productID: 0xF013)
+        let redBatteryIcon = PetStatusIcon.image(showBattery: true, reading: lowReading, stale: false, lowBattery: true)
+        precondition(normalIcon.isTemplate && !redFishIcon.isTemplate && !redBatteryIcon.isTemplate,
+                     "低电量图标必须关闭 template 模式以保留红色")
+        precondition(hasRedPixels(redFishIcon) && hasRedPixels(redBatteryIcon),
+                     "低电量图标渲染结果必须包含红色像素")
+
         // 以 2× 原生像素导出实际使用的图标，并生成明暗外观对照供视觉验收。
-        let examples: [(String, Bool, BatteryReading?, Bool)] = [
-            ("关闭", false, nil, false), ("100%", true, full, false),
-            ("86% 充电", true, monitor.reading, false),
-            ("20%", true, BatteryReading(percent: 20, charging: false, timestamp: Date(), productName: "MCHOSE", productID: 0xF013), false),
-            ("失联上次读数", true, full, true), ("尚未获取", true, nil, false)
+        let examples: [(String, Bool, BatteryReading?, Bool, Bool)] = [
+            ("关闭", false, nil, false, false),
+            ("低电量仅图标", false, nil, false, true),
+            ("100%", true, full, false, false),
+            ("86% 充电", true, monitor.reading, false, false),
+            ("20% 低电量", true, lowReading, false, true),
+            ("失联上次读数", true, full, true, false),
+            ("尚未获取", true, nil, false, false)
         ]
-        let sheet = NSImage(size: NSSize(width: 720, height: 180), flipped: false) { _ in
+        let sheetWidth = CGFloat(examples.count) * 120
+        let sheet = NSImage(size: NSSize(width: sheetWidth, height: 180), flipped: false) { _ in
             for (row, dark) in [false, true].enumerated() {
                 let y = CGFloat(1 - row) * 90
                 (dark ? NSColor(calibratedWhite: 0.12, alpha: 1) : NSColor(calibratedWhite: 0.95, alpha: 1)).setFill()
-                NSRect(x: 0, y: y, width: 720, height: 90).fill()
+                NSRect(x: 0, y: y, width: sheetWidth, height: 90).fill()
                 for (index, example) in examples.enumerated() {
-                    let icon = renderedButton(PetStatusIcon.image(showBattery: example.1, reading: example.2, stale: example.3), dark: dark)
+                    let icon = renderedButton(PetStatusIcon.image(showBattery: example.1, reading: example.2, stale: example.3, lowBattery: example.4), dark: dark)
                     let rect = NSRect(x: CGFloat(index) * 120 + 43, y: y + 39, width: 34, height: 24)
                     icon.draw(in: rect)
                     let text = NSAttributedString(string: example.0, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: dark ? NSColor.white : NSColor.black])
@@ -97,10 +111,32 @@ struct MouseBatteryTests {
         }
         try savePNG(sheet, to: output.appendingPathComponent("status-icons.png"), scale: 2)
         for (index, example) in examples.enumerated() {
-            try savePNG(PetStatusIcon.image(showBattery: example.1, reading: example.2, stale: example.3),
+            try savePNG(PetStatusIcon.image(showBattery: example.1, reading: example.2, stale: example.3, lowBattery: example.4),
                         to: output.appendingPathComponent("icon-\(index).png"), scale: 2)
         }
-        print("PASS: 旧配置迁移、电量设置持久化、首次读取、每小时调度、失败读数、关闭与迟到回调、图标渲染")
+        print("PASS: 旧配置迁移、电量设置持久化、首次读取、每小时调度、失败读数、关闭与迟到回调、低电量红色图标渲染")
+    }
+
+    @MainActor
+    static func hasRedPixels(_ image: NSImage) -> Bool {
+        let width = max(1, Int(image.size.width * 2)), height = max(1, Int(image.size.height * 2))
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+                                      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        bitmap.size = image.size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        image.draw(in: NSRect(origin: .zero, size: image.size))
+        NSGraphicsContext.restoreGraphicsState()
+        guard let data = bitmap.bitmapData else { return false }
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = y * bitmap.bytesPerRow + x * 4
+                let r = data[offset], g = data[offset + 1], b = data[offset + 2], a = data[offset + 3]
+                if a > 128 && r > 180 && g < 100 && b < 100 { return true }
+            }
+        }
+        return false
     }
 
     @MainActor

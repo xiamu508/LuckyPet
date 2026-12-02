@@ -2,7 +2,9 @@ import Cocoa
 @preconcurrency import CoreBluetooth
 @preconcurrency import IOBluetooth
 import IOKit
+import IOKit.ps
 import GameController
+import Darwin
 
 /// 经典蓝牙由系统配对列表提供；BLE 仅在用户主动扫描或选择时连接。
 @MainActor
@@ -23,6 +25,7 @@ final class BluetoothBatteryService: NSObject, @preconcurrency CBCentralManagerD
     private var pendingScan = false
     private var pendingID: String?
     private var controllerIDs: [ObjectIdentifier: String] = [:]
+    private var pairedPeripheralIDs: [String: String] = [:]
     private let worker = DispatchQueue(label: "com.jiean.luckypet.bluetooth", qos: .utility)
     private let batteryService = CBUUID(string: "180F")
     private let batteryLevel = CBUUID(string: "2A19")
@@ -57,6 +60,7 @@ final class BluetoothBatteryService: NSObject, @preconcurrency CBCentralManagerD
         central = nil
         peripherals.values.forEach { $0.delegate = nil }
         peripherals.removeAll()
+        pairedPeripheralIDs.removeAll()
         isRefreshing = false
         for id in devices.keys { devices[id]?.connection = .disconnected }
     }
@@ -67,10 +71,6 @@ final class BluetoothBatteryService: NSObject, @preconcurrency CBCentralManagerD
         updatePairedDevices()
         updateControllers()
         if central?.state == .poweredOn {
-            for peripheral in central?.retrieveConnectedPeripherals(withServices: [batteryService]) ?? [] {
-                register(peripheral)
-                read(peripheral)
-            }
             for peripheral in peripherals.values where peripheral.state == .connected { read(peripheral) }
         }
         let requestGeneration = generation
@@ -80,10 +80,14 @@ final class BluetoothBatteryService: NSObject, @preconcurrency CBCentralManagerD
             let snapshot = Self.systemSnapshot(existingDevices: existingDevices)
             DispatchQueue.main.async {
                 guard let self, self.running, self.generation == requestGeneration else { return }
-                if let snapshot {
-                    for device in snapshot {
+                self.pairedPeripheralIDs = snapshot.uniqueIDToDeviceID
+                if let devices = snapshot.devices {
+                    for device in devices {
                         // 连接状态以实时配对列表为准，系统报告的历史缓存不当成新读数。
                         if var existing = self.devices[device.id] {
+                            if device.kind != "蓝牙设备" { existing.kind = device.kind }
+                            if let vid = device.vendorID { existing.vendorID = vid }
+                            if let pid = device.productID { existing.productID = pid }
                             if existing.connection == .connected, device.connection == .connected {
                                 if let reading = device.reading { existing.reading = reading; existing.message = nil }
                                 else if existing.reading != nil { existing.message = "当前未获取到新的电量，保留上次读数。" }
@@ -95,13 +99,56 @@ final class BluetoothBatteryService: NSObject, @preconcurrency CBCentralManagerD
                         } else { self.devices[device.id] = device }
                     }
                 }
-                if snapshot == nil {
+                if snapshot.devices == nil {
                     for id in self.devices.keys where id.hasPrefix("bt:") && self.devices[id]?.reading != nil {
                         self.devices[id]?.message = "系统电量读取失败，保留上次读数；请稍后刷新。"
                     }
                 }
+                self.reconcilePairedBLEPeripherals()
                 self.isRefreshing = false
                 self.onChange?()
+            }
+        }
+    }
+
+    /// 避免已配对的 BLE HID 设备同时出现 bt: 与未连接的 ble: 两条重复记录；
+    /// 仅对已实际建立 CoreBluetooth 连接的外设执行 discoverServices。
+    private func reconcilePairedBLEPeripherals() {
+        for (uuidKey, btID) in pairedPeripheralIDs {
+            guard let btDevice = devices[btID] else { continue }
+            let matchingBLEIDs = devices.keys.filter {
+                $0.hasPrefix("ble:") && String($0.dropFirst(4)).uppercased() == uuidKey
+            }
+            for bleID in matchingBLEIDs {
+                if pendingID == bleID {
+                    devices[bleID]?.name = btDevice.name
+                    devices[bleID]?.kind = btDevice.kind
+                    devices[bleID]?.connection = btDevice.connection
+                    if let reading = btDevice.reading {
+                        devices[bleID]?.reading = reading
+                        devices[bleID]?.message = nil
+                    }
+                    devices[bleID]?.components = btDevice.components
+                } else {
+                    devices.removeValue(forKey: bleID)
+                    if let peripheral = peripherals[bleID], !ownedConnections.contains(peripheral.identifier) {
+                        peripheral.delegate = nil
+                        peripherals.removeValue(forKey: bleID)
+                    }
+                }
+            }
+        }
+
+        guard let central, central.state == .poweredOn else { return }
+        for peripheral in central.retrieveConnectedPeripherals(withServices: [batteryService]) {
+            let uuidKey = peripheral.identifier.uuidString.uppercased()
+            let bleID = "ble:\(peripheral.identifier.uuidString)"
+            if let btID = pairedPeripheralIDs[uuidKey], devices[btID] != nil, pendingID != bleID {
+                continue
+            }
+            register(peripheral)
+            if peripheral.state == .connected {
+                read(peripheral)
             }
         }
     }
@@ -176,15 +223,39 @@ final class BluetoothBatteryService: NSObject, @preconcurrency CBCentralManagerD
         return "bt:\(address)"
     }
 
+    private static func bluetoothClassHint(_ device: IOBluetoothDevice) -> String {
+        switch device.deviceClassMajor {
+        case 0x05: // Peripheral
+            let minor = device.deviceClassMinor
+            if (minor & 0x10) != 0 { return "Keyboard" }
+            if (minor & 0x20) != 0 { return "Mouse" }
+            if (minor & 0x0F) == 0x01 || (minor & 0x0F) == 0x02 { return "Gamepad" }
+            return ""
+        case 0x04: // Audio/Video
+            return "Audio"
+        default:
+            return ""
+        }
+    }
+
     private func updatePairedDevices() {
         var seen: Set<String> = []
         for device in IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? [] {
             guard let id = Self.deviceID(device) else { continue }
             seen.insert(id)
             let name = device.name ?? "未命名蓝牙设备"
-            var entry = devices[id] ?? BatteryDevice(id: id, name: name, kind: BatteryDevice.kind(name: name))
+            let classHint = Self.bluetoothClassHint(device)
+            let inferredKind = BatteryDevice.kind(name: name, type: classHint)
+            var entry = devices[id] ?? BatteryDevice(id: id, name: name, kind: inferredKind)
             entry.name = name
+            if entry.kind == "蓝牙设备", inferredKind != "蓝牙设备" {
+                entry.kind = inferredKind
+            }
+            let wasDisconnected = entry.connection != .connected
             if entry.connection != .connecting { entry.connection = device.isConnected() ? .connected : .disconnected }
+            if wasDisconnected, entry.connection == .connected, entry.reading != nil {
+                entry.message = "正在更新电量，暂显示上次读数。"
+            }
             devices[id] = entry
         }
         for id in devices.keys where id.hasPrefix("bt:") && !seen.contains(id) {
@@ -218,8 +289,25 @@ final class BluetoothBatteryService: NSObject, @preconcurrency CBCentralManagerD
         }
     }
 
-    // system_profiler 兼容系统提供的耳机左右耳 / 充电盒电量；IORegistry 补充 HID 键鼠电量。
-    nonisolated private static func systemSnapshot(existingDevices: [BatteryDevice] = []) -> [BatteryDevice]? {
+    /// 读取 macOS IOKit 配件电源（等同于 pmset -g accps 的数据源），获取系统已读取的 BLE 键鼠 / 耳机电量。
+    nonisolated private static func accessoryPowerSources() -> [[String: Any]] {
+        typealias CopyByTypeFn = @convention(c) (Int32) -> Unmanaged<CFTypeRef>?
+        let kIOPSSourceTypeAccessories: Int32 = 4
+        guard let handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY) else { return [] }
+        defer { dlclose(handle) }
+        guard let sym = dlsym(handle, "IOPSCopyPowerSourcesByType") else { return [] }
+        let copyByType = unsafeBitCast(sym, to: CopyByTypeFn.self)
+        guard let blob = copyByType(kIOPSSourceTypeAccessories)?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else { return [] }
+        return list.compactMap { item in
+            IOPSGetPowerSourceDescription(blob, item)?.takeUnretainedValue() as? [String: Any]
+        }
+    }
+
+    // system_profiler 兼容系统提供的耳机左右耳 / 充电盒电量；IORegistry 与 IOKit 配件电源补充 BLE/HID 键鼠电量。
+    nonisolated private static func systemSnapshot(
+        existingDevices: [BatteryDevice] = []
+    ) -> (devices: [BatteryDevice]?, uniqueIDToDeviceID: [String: String]) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
         process.arguments = ["SPBluetoothDataType", "-json", "-timeout", "8"]
@@ -236,16 +324,20 @@ final class BluetoothBatteryService: NSObject, @preconcurrency CBCentralManagerD
             watchdog.cancel()
             if process.terminationStatus == 0 { devices = BluetoothBatterySnapshot.devices(from: data) }
         } catch { watchdog.cancel() }
-        // 某些鼠标 / 手柄不会把电量放进 system_profiler，而是挂在 HID
-        // 服务的子节点或父节点上。把当前已配对列表带进来，便于在没有
+        // 某些鼠标 / 键盘 / 手柄不会把电量放进 system_profiler，而是挂在 HID
+        // 服务或 IOKit 配件电源中。把当前已配对列表带进来，便于在没有
         // 蓝牙地址属性时用唯一设备名关联，仍然不会把同名设备混用。
         var result = devices ?? []
-        for existing in existingDevices where !result.contains(where: { $0.id == existing.id }) {
-            result.append(existing)
+        for existing in existingDevices where existing.id.hasPrefix("bt:") && !result.contains(where: { $0.id == existing.id }) {
+            var candidate = existing
+            candidate.reading = nil
+            candidate.components = []
+            result.append(candidate)
         }
-        let classes = ["IOHIDDevice", "AppleDeviceManagementHIDEventService", "AppleUserHIDEventService",
-                       "IOHIDEventService", "IOBluetoothHIDDriver"]
+        let classes = ["IOHIDUserDevice", "IOHIDDevice", "AppleDeviceManagementHIDEventService",
+                       "AppleUserHIDEventService", "IOHIDEventService", "IOBluetoothHIDDriver"]
         var updatedIDs: Set<String> = []
+        var uniqueIDToDeviceID: [String: String] = [:]
         for className in classes {
             var iterator: io_iterator_t = 0
             guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(className), &iterator) == KERN_SUCCESS else { continue }
@@ -255,6 +347,35 @@ final class BluetoothBatteryService: NSObject, @preconcurrency CBCentralManagerD
                 var properties: Unmanaged<CFMutableDictionary>?
                 guard IORegistryEntryCreateCFProperties(service, &properties, kCFAllocatorDefault, 0) == KERN_SUCCESS,
                       let info = properties?.takeRetainedValue() as? [String: Any] else { continue }
+                let addressKeys = ["DeviceAddress", "BD_ADDR", "BluetoothAddress", "device_address", "Address"]
+                let raw = addressKeys.lazy.compactMap { key -> String? in
+                    if let value = info[key] as? String { return value }
+                    guard let value = IORegistryEntrySearchCFProperty(service, kIOServicePlane, key as CFString,
+                                                                       kCFAllocatorDefault,
+                                                                       IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) else { return nil }
+                    return value as? String
+                }.first
+                let address = raw.flatMap(BluetoothBatterySnapshot.address)
+                let id = address.map { "bt:\($0)" }
+                if let id {
+                    let uniqueID = (info["PhysicalDeviceUniqueID"] as? String) ?? {
+                        guard let value = IORegistryEntrySearchCFProperty(service, kIOServicePlane, "PhysicalDeviceUniqueID" as CFString,
+                                                                           kCFAllocatorDefault,
+                                                                           IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) else { return nil }
+                        return value as? String
+                    }()
+                    if let uniqueID, !uniqueID.isEmpty {
+                        uniqueIDToDeviceID[uniqueID.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()] = id
+                    }
+                    if let idx = result.firstIndex(where: { $0.id == id }) {
+                        if result[idx].vendorID == nil, let vid = BluetoothBatterySnapshot.integer(info["VendorID"]), vid > 0 {
+                            result[idx].vendorID = vid
+                        }
+                        if result[idx].productID == nil, let pid = BluetoothBatterySnapshot.integer(info["ProductID"]), pid > 0 {
+                            result[idx].productID = pid
+                        }
+                    }
+                }
                 let percentKeys = ["BatteryPercent", "BatteryPercentage", "BatteryLevel", "batteryLevel",
                                    "device_batteryLevelMain"]
                 let percent = percentKeys.lazy.compactMap { key -> Int? in
@@ -265,15 +386,6 @@ final class BluetoothBatteryService: NSObject, @preconcurrency CBCentralManagerD
                     return BluetoothBatterySnapshot.percent(value, key: key)
                 }.first
                 guard let percent else { continue }
-                let addressKeys = ["DeviceAddress", "BD_ADDR", "BluetoothAddress", "device_address", "Address"]
-                let raw = addressKeys.lazy.compactMap { key -> String? in
-                    if let value = info[key] as? String { return value }
-                    guard let value = IORegistryEntrySearchCFProperty(service, kIOServicePlane, key as CFString,
-                                                                       kCFAllocatorDefault,
-                                                                       IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) else { return nil }
-                    return value as? String
-                }.first
-                let address = raw.flatMap(BluetoothBatterySnapshot.address)
                 let transport = (info["Transport"] as? String) ?? {
                     guard let value = IORegistryEntrySearchCFProperty(service, kIOServicePlane, "Transport" as CFString,
                                                                        kCFAllocatorDefault,
@@ -284,7 +396,6 @@ final class BluetoothBatteryService: NSObject, @preconcurrency CBCentralManagerD
                 // Bluetooth 传输，才允许在缺少地址时按设备名关联。
                 if address == nil, let transport,
                    !transport.lowercased().contains("bluetooth") { continue }
-                let id = address.map { "bt:\($0)" }
                 let productKeys = ["Product", "ProductName", "Name", "device_name"]
                 let product = productKeys.lazy.compactMap { key -> String? in
                     if let value = info[key] as? String { return value }
@@ -313,7 +424,16 @@ final class BluetoothBatteryService: NSObject, @preconcurrency CBCentralManagerD
                                                        timestamp: Date(), productName: result[index].name, productID: 0)
             }
         }
-        return devices == nil && result.isEmpty ? nil : result
+        let accessorySources = accessoryPowerSources()
+        if !accessorySources.isEmpty {
+            BluetoothBatterySnapshot.mergeAccessoryPowerSources(
+                accessorySources,
+                into: &result,
+                uniqueIDToDeviceID: uniqueIDToDeviceID
+            )
+        }
+        let finalDevices: [BatteryDevice]? = (devices == nil && !result.contains(where: { $0.reading != nil })) ? nil : result
+        return (finalDevices, uniqueIDToDeviceID)
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -358,8 +478,12 @@ final class BluetoothBatteryService: NSObject, @preconcurrency CBCentralManagerD
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         guard running, isScanning, peripheral.name != nil || advertisementData[CBAdvertisementDataLocalNameKey] != nil else { return }
-        register(peripheral)
+        let uuidKey = peripheral.identifier.uuidString.uppercased()
         let discoveredID = "ble:\(peripheral.identifier.uuidString)"
+        if let btID = pairedPeripheralIDs[uuidKey], devices[btID] != nil, pendingID != discoveredID {
+            return
+        }
+        register(peripheral)
         if peripheral.state == .disconnected { devices[discoveredID]?.connection = .nearby }
         if let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String {
             let id = "ble:\(peripheral.identifier.uuidString)"
