@@ -474,6 +474,7 @@ final class PetWindow: NSWindow {
     func applyAlwaysOnTop(_ on: Bool) {
         prefs.alwaysOnTop = on
         level = on ? .statusBar : .normal
+        if on && isVisible { orderFrontRegardless() }
         prefs.save()
     }
 

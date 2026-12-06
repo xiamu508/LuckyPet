@@ -13,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var settings: SettingsWindowController!
 
     private var statusItem: NSStatusItem!
+    private let statusMenu = NSMenu()
+    private var statusPopover: StatusPopoverController?
     private let mouseBattery = MouseBatteryMonitor()
     private let keyboardBattery: MouseBatteryMonitor = {
         let service = MCHOSEKeyboardBatteryService()
@@ -64,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         deviceBattery.onChange = { [weak self] in
             self?.updateStatusIcon()
             self?.batteryDevicesWindow?.update()
+            if self?.statusPopover?.isShown == true { self?.statusPopover?.refresh() }
         }
         deviceBattery.onLowBatteryAlerts = { [weak self] alerts in
             self?.deliverLowBatteryAlerts(alerts)
@@ -72,6 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                                 selectedName: prefs.batteryDeviceName,
                                 lowBatteryAlertEnabled: prefs.lowBatteryAlertEnabled)
         settings.onManageBattery = { [weak self] in self?.actionManageBattery() }
+        settings.onEnterBatterySection = { [weak self] in self?.deviceBattery.refresh() }
         scheduleIdleActions()
 
         NotificationCenter.default.addObserver(
@@ -403,9 +407,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func buildStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         updateStatusIcon()
-        let menu = NSMenu()
-        menu.delegate = self
-        statusItem.menu = menu
+        statusMenu.delegate = self
+        if let button = statusItem.button {
+            button.target = self
+            button.action = #selector(statusItemClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+        statusPopover = StatusPopoverController(
+            snapshotProvider: { [weak self] in
+                guard let self else {
+                    return StatusPopoverController.Snapshot(
+                        reminderEnabled: false, isPaused: false, isInQuietHours: false,
+                        remainingSeconds: 0, intervalMinutes: 45, pausedRemaining: nil,
+                        todayCount: 0, hidePet: false, petScale: 0.7, alwaysOnTop: true,
+                        showBatteryInMenuBar: false, selectedDeviceID: BatteryDevice.mouseID,
+                        devices: [], isBatteryRefreshing: false
+                    )
+                }
+                return StatusPopoverController.Snapshot(
+                    reminderEnabled: self.prefs.reminderEnabled,
+                    isPaused: self.reminder.isPaused,
+                    isInQuietHours: self.reminder.isInQuietHours,
+                    remainingSeconds: self.reminder.remainingSeconds,
+                    intervalMinutes: self.prefs.intervalMinutes,
+                    pausedRemaining: self.reminder.pausedRemaining,
+                    todayCount: self.reminder.todayCount,
+                    hidePet: self.hidePet,
+                    petScale: self.prefs.petScale,
+                    alwaysOnTop: self.prefs.alwaysOnTop,
+                    showBatteryInMenuBar: self.prefs.showMouseBattery,
+                    selectedDeviceID: self.deviceBattery.effectiveSelectedID,
+                    devices: self.deviceBattery.devices,
+                    isBatteryRefreshing: self.deviceBattery.isRefreshing
+                )
+            },
+            actions: StatusPopoverController.Actions(
+                onPat: { [weak self] in self?.actionPat() },
+                onToggleVisible: { [weak self] in self?.actionToggleVisible() },
+                onFireNow: { [weak self] in self?.actionFireNow() },
+                onRestart: { [weak self] in self?.actionRestart() },
+                onPause: { [weak self] mins in self?.reminder.pause(minutes: mins) },
+                onResume: { [weak self] in self?.actionResume() },
+                onSelectScale: { [weak self] scale in
+                    guard let self else { return }
+                    self.prefs.petScale = scale
+                    self.prefs.save()
+                    self.pet.applyScale(scale)
+                },
+                onToggleAlwaysOnTop: { [weak self] in
+                    guard let self else { return }
+                    self.prefs.alwaysOnTop.toggle()
+                    self.prefs.save()
+                    self.pet.applyAlwaysOnTop(self.prefs.alwaysOnTop)
+                },
+                onToggleShowBattery: { [weak self] in self?.actionToggleMouseBattery() },
+                onSelectDevice: { [weak self] device in self?.selectBatteryDevice(device) },
+                onRefreshBattery: { [weak self] in self?.actionRefreshMouseBattery() },
+                onManageBattery: { [weak self] in self?.actionManageBattery() },
+                onOpenSettings: { [weak self] in self?.actionSettings() },
+                onQuit: { [weak self] in self?.actionQuit() }
+            )
+        )
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             if let w = self?.statusItem.button?.window {
                 NSLog("[Pet] 状态栏窗口 frame=\(w.frame) visible=\(w.isVisible)")
@@ -413,6 +475,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 NSLog("[Pet] 状态栏窗口不存在")
             }
         }
+    }
+
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        let isRightClick = event?.type == .rightMouseUp ||
+            (event?.modifierFlags.contains(.control) == true)
+        if isRightClick {
+            statusPopover?.close()
+            statusItem.menu = statusMenu
+            sender.performClick(nil)
+            statusItem.menu = nil
+        } else {
+            statusPopover?.toggle(relativeTo: sender)
+        }
+    }
+
+    private func selectBatteryDevice(_ device: BatteryDevice) {
+        prefs.batteryDeviceID = device.id
+        prefs.batteryDeviceName = device.name
+        prefs.showMouseBattery = true
+        prefs.save()
+        pet.prefs = prefs
+        settings.updateBatterySelection(prefs)
+        deviceBattery.configure(enabled: true, selectedID: device.id, selectedName: device.name,
+                                lowBatteryAlertEnabled: prefs.lowBatteryAlertEnabled)
+        updateStatusIcon()
     }
 
     private func updateStatusIcon() {
@@ -442,12 +530,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         menu.removeAllItems()
         guard let reminder else { return }
 
-        let title = NSMenuItem(title: "LuckyPet · 桌宠", action: nil, keyEquivalent: "")
-        title.isEnabled = false
-        menu.addItem(title)
-        menu.addItem(.separator())
-
-        // 状态行
+        // 精简状态摘要行（合并标题、倒计时与今日次数）
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.4.1"
         let statusText: String
         if !prefs.reminderEnabled {
             statusText = "提醒已关闭"
@@ -460,68 +544,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             let s = Int(reminder.remainingSeconds)
             statusText = String(format: "下次提醒 %d:%02d 后", s / 60, s % 60)
         }
-        let status = NSMenuItem(title: statusText, action: nil, keyEquivalent: "")
-        status.isEnabled = false
-        menu.addItem(status)
-
-        let count = NSMenuItem(title: "今日已提醒 \(reminder.todayCount) 次", action: nil, keyEquivalent: "")
-        count.isEnabled = false
-        menu.addItem(count)
+        let header = NSMenuItem(title: "LuckyPet v\(version) · \(statusText) · 今日 \(reminder.todayCount) 次",
+                                action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
         menu.addItem(.separator())
 
+        // 设备与电量（保留核心快捷开关，详情状态合并一行）
         let batteryToggle = item("显示设备电量", #selector(actionToggleMouseBattery), "")
         batteryToggle.state = prefs.showMouseBattery ? .on : .off
         menu.addItem(batteryToggle)
         let lowBatteryToggle = item("低电量通知（≤30%）", #selector(actionToggleLowBatteryAlert), "")
         lowBatteryToggle.state = prefs.lowBatteryAlertEnabled ? .on : .off
         menu.addItem(lowBatteryToggle)
-        menu.addItem(item("设备与电量…", #selector(actionManageBattery), ""))
         if prefs.showMouseBattery {
-            let batteryStatus = NSMenuItem(title: deviceBattery.statusText, action: nil, keyEquivalent: "")
-            batteryStatus.isEnabled = false
-            menu.addItem(batteryStatus)
-            if let reading = deviceBattery.reading {
-                let updated = NSMenuItem(title: "更新于 \(MouseBatteryMonitor.timeFormatter.string(from: reading.timestamp))",
-                                         action: nil, keyEquivalent: "")
-                updated.isEnabled = false
-                menu.addItem(updated)
-            }
-            if let message = deviceBattery.selectedDevice.message {
-                let errorItem = NSMenuItem(title: message, action: nil, keyEquivalent: "")
-                errorItem.isEnabled = false
-                menu.addItem(errorItem)
-            }
+            let batterySummary = NSMenuItem(title: deviceBattery.statusText, action: nil, keyEquivalent: "")
+            batterySummary.isEnabled = false
+            menu.addItem(batterySummary)
             let refresh = item("立即刷新设备电量", #selector(actionRefreshMouseBattery), "")
             refresh.isEnabled = !deviceBattery.isRefreshing
             menu.addItem(refresh)
         }
+        menu.addItem(item("设备与电量…", #selector(actionManageBattery), ""))
         menu.addItem(.separator())
 
-        menu.addItem(item("摸摸头", #selector(actionPat), "t"))
-        menu.addItem(item("立即提醒", #selector(actionFireNow), "r"))
-        menu.addItem(item("本轮重新计时", #selector(actionRestart), ""))
-
-        // 暂停子菜单
-        let pauseItem = NSMenuItem(title: "暂停提醒", action: nil, keyEquivalent: "")
-        let pauseMenu = NSMenu()
-        for (label, mins) in [("15 分钟", 15), ("30 分钟", 30), ("1 小时", 60), ("2 小时", 120)] {
+        // 折叠组：提醒与互动
+        let reminderGroup = NSMenuItem(title: "提醒与互动", action: nil, keyEquivalent: "")
+        let reminderSub = NSMenu()
+        reminderSub.addItem(item("摸摸头", #selector(actionPat), "t"))
+        reminderSub.addItem(item("立即提醒", #selector(actionFireNow), "r"))
+        reminderSub.addItem(item("本轮重新计时", #selector(actionRestart), ""))
+        reminderSub.addItem(.separator())
+        for (label, mins) in [("暂停 15 分钟", 15), ("暂停 30 分钟", 30), ("暂停 1 小时", 60), ("暂停 2 小时", 120)] {
             let i = NSMenuItem(title: label, action: #selector(actionPause(_:)), keyEquivalent: "")
             i.target = self
             i.tag = mins
-            pauseMenu.addItem(i)
+            reminderSub.addItem(i)
         }
-        pauseMenu.addItem(.separator())
         let resume = NSMenuItem(title: "恢复提醒", action: #selector(actionResume), keyEquivalent: "")
         resume.target = self
         resume.isEnabled = reminder.isPaused
-        pauseMenu.addItem(resume)
-        pauseItem.submenu = pauseMenu
-        menu.addItem(pauseItem)
+        reminderSub.addItem(resume)
+        reminderGroup.submenu = reminderSub
+        menu.addItem(reminderGroup)
 
-        menu.addItem(.separator())
-        menu.addItem(item(hidePet ? "显示桌宠" : "隐藏桌宠", #selector(actionToggleVisible), "h"))
-
-        // 大小
+        // 折叠组：桌宠控制
+        let petGroup = NSMenuItem(title: "桌宠控制", action: nil, keyEquivalent: "")
+        let petSub = NSMenu()
+        petSub.addItem(item(hidePet ? "显示桌宠" : "隐藏桌宠", #selector(actionToggleVisible), "h"))
         let sizeItem = NSMenuItem(title: "桌宠大小", action: nil, keyEquivalent: "")
         let sizeMenu = NSMenu()
         for (label, v) in [("小 (45%)", 0.45), ("中 (55%)", 0.55), ("大 (75%)", 0.75), ("特大 (95%)", 0.95)] {
@@ -532,14 +602,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             sizeMenu.addItem(i)
         }
         sizeItem.submenu = sizeMenu
-        menu.addItem(sizeItem)
-
+        petSub.addItem(sizeItem)
         let top = NSMenuItem(title: "始终置顶", action: #selector(actionToggleTop), keyEquivalent: "")
         top.target = self
         top.state = prefs.alwaysOnTop ? .on : .off
-        menu.addItem(top)
-
-        menu.addItem(displayAssignmentMenuItem())
+        petSub.addItem(top)
+        petSub.addItem(displayAssignmentMenuItem())
+        petGroup.submenu = petSub
+        menu.addItem(petGroup)
 
         menu.addItem(.separator())
         menu.addItem(item("提醒设置…", #selector(actionSettings), ","))
@@ -629,15 +699,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if batteryDevicesWindow == nil {
             batteryDevicesWindow = BatteryDevicesWindowController(monitor: deviceBattery,
                 selectDevice: { [weak self] device in
-                    guard let self else { return }
-                    self.prefs.batteryDeviceID = device.id
-                    self.prefs.batteryDeviceName = device.name
-                    self.prefs.showMouseBattery = true
-                    self.prefs.save()
-                    self.pet.prefs = self.prefs
-                    self.settings.updateBatterySelection(self.prefs)
-                    self.deviceBattery.configure(enabled: true, selectedID: device.id, selectedName: device.name,
-                                                 lowBatteryAlertEnabled: self.prefs.lowBatteryAlertEnabled)
+                    self?.selectBatteryDevice(device)
                 },
                 toggleEnabled: { [weak self] in self?.actionToggleMouseBattery() },
                 toggleLowBatteryAlert: { [weak self] in self?.actionToggleLowBatteryAlert() })
@@ -687,11 +749,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     @objc private func actionScale(_ sender: NSMenuItem) {
         let v = Double(sender.tag) / 100.0
+        prefs.petScale = v
+        prefs.save()
         pet.applyScale(v)
+        if statusPopover?.isShown == true { statusPopover?.refresh() }
     }
 
     @objc private func actionToggleTop() {
-        pet.applyAlwaysOnTop(!prefs.alwaysOnTop)
+        prefs.alwaysOnTop.toggle()
+        prefs.save()
+        pet.applyAlwaysOnTop(prefs.alwaysOnTop)
+        if statusPopover?.isShown == true { statusPopover?.refresh() }
     }
 
     @objc private func actionAssignDisplay(_ sender: NSMenuItem) {
@@ -724,6 +792,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                                                        lowBatteryAlertEnabled: newPrefs.lowBatteryAlertEnabled)
                           self.updateStatusIcon()
                           self.batteryDevicesWindow?.update()
+                          if self.statusPopover?.isShown == true { self.statusPopover?.refresh() }
                           if abs(oldScale - newPrefs.petScale) > 0.001 {
                               if !self.pet.isReminderActive { self.pet.applyGeometry() }
                           }
@@ -757,6 +826,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     // MARK: - 提醒投递
 
     private func deliverReminder(_ text: String) {
+        // 锁屏/息屏期间绝不弹出气泡、不发系统通知、不播提示音
+        guard !reminder.isScreenLocked else { return }
         pet.showReminder(text: text, duration: TimeInterval(prefs.breakSeconds))
 
         if prefs.playSound {
@@ -770,6 +841,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func deliverLowBatteryAlerts(_ alerts: [LowBatteryAlert]) {
         guard !alerts.isEmpty else { return }
         updateStatusIcon()
+        // 锁屏/息屏期间不弹窗、不发提示音，保持静默
+        guard !reminder.isScreenLocked else { return }
         for alert in alerts {
             NSLog("[Pet] 低电量通知: %@ %d%%", alert.deviceName, alert.percent)
             sendNotification(title: alert.notificationTitle,
@@ -839,8 +912,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         idleTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                if self.pet.state == "idle", !self.pet.isBubbleVisible, !self.pet.isReminderActive, !self.hidePet,
-                   self.prefs.randomActionsEnabled {
+                if self.pet.state == "idle", !self.pet.isBubbleVisible, !self.pet.isReminderActive,
+                   !self.hidePet, !self.reminder.isScreenLocked, self.prefs.randomActionsEnabled {
                     self.pet.playRandom()
                 }
                 self.scheduleIdleActions()

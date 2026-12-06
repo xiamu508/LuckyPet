@@ -8,7 +8,7 @@ mkdir -p "$OUT" "$CACHE"
 swiftc -swift-version 5 -module-cache-path "$CACHE" \
     src/MouseBattery.swift src/KeyboardBattery.swift src/HIDReportDescriptor.swift src/MouseBatteryMonitor.swift \
     src/BatteryDevice.swift src/BluetoothBatteryService.swift src/DeviceBatteryMonitor.swift \
-    src/BatteryDevicesWindow.swift src/Preferences.swift tests/DeviceBatteryTests.swift \
+    src/GlassDesignSystem.swift src/BatteryDevicesWindow.swift src/Preferences.swift tests/DeviceBatteryTests.swift \
     -framework Cocoa -framework IOKit -framework CoreBluetooth -framework IOBluetooth \
     -framework GameController -o "$OUT/device-tests"
 LUCKY_PET_CONFIG_DIR="$OUT/test-config" "$OUT/device-tests" "$OUT"

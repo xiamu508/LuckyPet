@@ -15,7 +15,7 @@ struct MouseBatteryIntegrationTests {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             let status: NSStatusItem = property("statusItem", of: delegate)
             let monitor: MouseBatteryMonitor = property("mouseBattery", of: delegate)
-            let menu = status.menu!
+            let menu: NSMenu = status.menu ?? property("statusMenu", of: delegate)
             delegate.menuNeedsUpdate(menu)
             let toggle = menu.items.first { $0.title == "显示设备电量" }!
             let lowAlertMenu = menu.items.first { $0.title == "低电量通知（≤30%）" }!
@@ -62,15 +62,25 @@ struct MouseBatteryIntegrationTests {
                 precondition(app.sendAction(enableLowAlert.action!, to: enableLowAlert.target, from: enableLowAlert))
                 precondition(lowAlertCheckbox.state == .on && Preferences.load().lowBatteryAlertEnabled)
                 let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-                if let scroll = descendants(window.contentView!).first(where: { $0 is NSScrollView }) as? NSScrollView {
-                    scroll.contentView.scroll(to: .zero)
-                    scroll.reflectScrolledClipView(scroll.contentView)
+                window.setContentSize(NSSize(width: 760, height: 560))
+                for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                    window.appearance = NSAppearance(named: appearance)
+                    window.contentView!.layoutSubtreeIfNeeded()
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+                    let content = window.contentView!
+                    if let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
+                        content.cacheDisplay(in: content.bounds, to: bitmap)
+                        let fileName = appearance == .aqua ? "settings.png" : "settings-dark.png"
+                        try! bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent(fileName))
+                    }
                 }
-                window.contentView!.layoutSubtreeIfNeeded()
-                let content = window.contentView!
-                if let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
-                    content.cacheDisplay(in: content.bounds, to: bitmap)
-                    try! bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("settings.png"))
+                if let popover: StatusPopoverController? = property("statusPopover", of: delegate), let popover {
+                    for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                        if let png = popover.renderSnapshotImage(appearance: appearance) {
+                            let fileName = appearance == .aqua ? "popover.png" : "popover-dark.png"
+                            try! png.write(to: output.appendingPathComponent(fileName))
+                        }
+                    }
                 }
                 let report: [String: Any] = [
                     "passed": true, "hourlyInterval": MouseBatteryMonitor.refreshInterval,
