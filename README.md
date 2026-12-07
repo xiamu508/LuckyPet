@@ -6,7 +6,8 @@
 
 Swift / AppKit 实现 · 无 Python 运行时 · 106 段透明动画 · 全程本地运行、不联网
 
-<img src="docs/screenshot.png" width="380" alt="LuckyPet 提醒气泡">
+<img src="docs/status-panel.png" width="240" alt="菜单栏控制面板">
+<img src="docs/settings-window.jpg" width="500" alt="提醒节奏设置">
 
 </div>
 
