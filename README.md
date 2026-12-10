@@ -78,25 +78,19 @@ Swift / AppKit 实现 · 无 Python 运行时 · 106 段透明动画 · 全程�
 
 ### 方式一：下载打包好的应用
 
-2K 素材使包体达到 **2.42 GiB**，超过 GitHub 单文件 2 GiB 上限，因此 `v1.5.2` 的发布包切成两个分卷：
-
-| 文件 | 大小 |
-|---|---|
-| `LuckyPet-1.5.2-arm64.zip.001` | 1.77 GiB |
-| `LuckyPet-1.5.2-arm64.zip.002` | 668 MiB |
-
-把两个文件下载到同一目录，在终端合并后解压：
+`v1.5.2` 提供 1280×720 素材的轻量安装包，ZIP 约 **373 MiB**，无需分卷：
 
 ```bash
-cat LuckyPet-1.5.2-arm64.zip.001 LuckyPet-1.5.2-arm64.zip.002 > LuckyPet.zip
-unzip LuckyPet.zip
+unzip LuckyPet-1.5.2-arm64-720p.zip
 ```
 
-合并后的完整包 SHA-256（可选核对）：
+ZIP SHA-256（可选核对）：
 
 ```text
-a63f2058147715d676cae4066a610d23a91351fc84318e4f4102c31f683bd567
+6d04681ad78e93aacff4055718bea3fc45bdf044bf04e76bb681e35e96585000
 ```
+
+源码构建默认输出 2560×1440 素材，包体会显著更大；Release 安装包使用 720p 素材以控制下载体积。
 
 把解压出的 `LuckyPet.app` 拖到「应用程序」文件夹。
 
