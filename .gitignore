@@ -7,24 +7,22 @@ dist/
 LuckyPet
 *.app
 LuckyPet.zip
+*.zip
 
-# 动画素材（由 scripts/ 获取与生成，不入库）
+# 动画素材（本地准备，不入库）
 assets_raw/
 Assets/
 
-# 图标中间产物（保留 gen_icon.swift 与 icon_1024.png）
+# 图标中间产物（保留 AppIcon.icns 与 icon_1024.png）
 icon_work/*.iconset/
 icon_work/gen_icon
 icon_work/gen_shot
 icon_work/char*.png
 
-# 脚本运行状态
-.hd_state.json
-
 # 上游参考代码副本（仅本地阅读，不入库）
 ref/
 
-# Project-local repair tools, model weights, caches and validation media
+# 项目本地工具、模型、缓存和验证媒体
 .venv/
 .cache/
 tools/

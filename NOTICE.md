@@ -25,15 +25,10 @@
 
 素材在本项目中的处理方式：
 
-1. 指定 libvpx-vp9 解码原始透明通道，反解边缘白底污染。
+1. 指定 `libvpx-vp9` 解码原始透明通道，反解边缘白底污染。
 2. 透明度底板清理、亚像素边缘处理与运动补偿稳定。
-3. 使用 Real-ESRGAN 动画模型进行 4× 超分：640×360 → 2560×1440。
-4. 编码为 HEVC with Alpha，保留源动作、帧率和帧数。
-
-本地处理脚本中 Real-ESRGAN 网络结构的来源为 **xinntao/Real-ESRGAN**，
-Copyright (c) 2021, Xintao Wang，采用 BSD 3-Clause 许可。
-完整许可见 `THIRD_PARTY/Real-ESRGAN-LICENSE`，应用资源中一并保留该声明。
-模型仅在构建时使用，不随应用打包。模型校验值记录在素材构建清单中。
+3. 转码为 **1280×720 HEVC with Alpha**，保留源动作、帧率和帧数。
+4. 通过 macOS AVFoundation 原生解码检查透明度、帧数与播放完整性。
 
 ---
 
@@ -81,4 +76,3 @@ Copyright (c) 2021, Xintao Wang，采用 BSD 3-Clause 许可。
 MCHOSE HID 读取与报告描述符解析移植自用户提供的 MCHOSEBattery 配套源码。
 设备协议参考 [z750sasr/mchose-a5-pro-max-web-driver](https://github.com/z750sasr/mchose-a5-pro-max-web-driver)。
 此模块为非官方工具，仅在本机读取鼠标电量。
-

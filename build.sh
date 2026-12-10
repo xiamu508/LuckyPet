@@ -10,20 +10,22 @@ CACHE="$PWD/.cache/swift"
 mkdir -p "$CACHE"
 export CLANG_MODULE_CACHE_PATH="$CACHE"
 
-python3 scripts/verify_assets.py
+if [ ! -d Assets/clips ] || ! find Assets/clips -type f -name '*.mov' -print -quit | grep -q .; then
+    echo "缺少 Assets/clips/*.mov，请先准备 1280×720 的 HEVC with Alpha 动画素材。" >&2
+    exit 1
+fi
 
-echo "== 1/6 编译 =="
+echo "== 1/5 编译 =="
 swiftc -swift-version 5 -O -module-cache-path "$CACHE" -o "$BIN" "$SRC"/*.swift \
     -framework Cocoa -framework AVFoundation \
     -framework UserNotifications -framework ServiceManagement -framework IOKit \
     -framework CoreBluetooth -framework IOBluetooth -framework GameController
 
-echo "== 2/6 准备图标 =="
-# 复用项目内的原版图标；只有图标缺失时才重新生成。
+echo "== 2/5 准备图标 =="
 if [ ! -f icon_work/AppIcon.icns ]; then
     if [ ! -f icon_work/icon_1024.png ]; then
-        swiftc -O -module-cache-path "$CACHE" icon_work/gen_icon.swift -o icon_work/gen_icon
-        ./icon_work/gen_icon
+        echo "缺少 icon_work/AppIcon.icns 或 icon_work/icon_1024.png。" >&2
+        exit 1
     fi
     ICONSET="icon_work/LuckyPet.iconset"
     mkdir -p "$ICONSET"
@@ -36,23 +38,19 @@ if [ ! -f icon_work/AppIcon.icns ]; then
     iconutil -c icns "$ICONSET" -o icon_work/AppIcon.icns
 fi
 
-echo "== 3/6 组装 .app =="
+echo "== 3/5 组装 .app =="
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/LuckyPet"
 cp Info.plist "$APP/Contents/Info.plist"
 cp icon_work/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 cp NOTICE.md LICENSE "$APP/Contents/Resources/"
-mkdir -p "$APP/Contents/Resources/THIRD_PARTY"
-cp THIRD_PARTY/Real-ESRGAN-LICENSE "$APP/Contents/Resources/THIRD_PARTY/"
-cp Assets/hd_manifest.json "$APP/Contents/Resources/hd_manifest.json"
 
-echo "== 4/6 复制动画素材 =="
+echo "== 4/5 复制动画素材 =="
 rsync -a Assets/clips/ "$APP/Contents/Resources/clips/"
 
-echo "== 5/6 ad-hoc 签名 =="
+echo "== 5/5 ad-hoc 签名 =="
 codesign --force --deep --sign - "$APP" 2>&1 | tail -2
 
-echo "== 6/6 完成 =="
 du -sh "$APP"
 echo "产物: $(pwd)/$APP"
