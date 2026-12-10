@@ -20,6 +20,28 @@ final class StatusPopoverController: NSObject {
         let selectedDeviceID: String
         let devices: [BatteryDevice]
         let isBatteryRefreshing: Bool
+        let antigravityCLIAvailable: Bool
+        let antigravityKeepLoginEnabled: Bool
+        let antigravityTarget: AntigravitySwitchTarget
+        let antigravityAccounts: [AntigravityAccount]
+        let antigravityActiveAccount: AntigravityAccount?
+        let antigravitySyncedSummary: String
+        let antigravityHasLoggedOutTarget: Bool
+        let antigravityIsBusy: Bool
+        let antigravityBusyMessage: String?
+        let antigravityStatusMessage: String?
+        let antigravityErrorMessage: String?
+        let antigravityAMGUIRunning: Bool
+        let antigravityAppInstalled: Bool
+        let antigravityIDEInstalled: Bool
+        let geminiAppInstalled: Bool
+        let geminiKeepLoginEnabled: Bool
+        let geminiProfiles: [GeminiDesktopProfile]
+        let geminiActiveProfile: GeminiDesktopProfile?
+        let geminiNeedsRestore: Bool
+        let geminiIsBusy: Bool
+        let geminiBusyMessage: String?
+        let geminiErrorMessage: String?
     }
 
     struct Actions {
@@ -35,6 +57,18 @@ final class StatusPopoverController: NSObject {
         let onSelectDevice: (BatteryDevice) -> Void
         let onRefreshBattery: () -> Void
         let onManageBattery: () -> Void
+        let onLaunchAntigravity: (AntigravitySwitchTarget) -> Void
+        let onSwitchAntigravityAccount: (AntigravityAccount) -> Void
+        let onRestoreAntigravityLogin: () -> Void
+        let onRefreshAntigravity: () -> Void
+        let onLoginAntigravityAccount: () -> Void
+        let onManageAntigravity: () -> Void
+        let onLaunchGemini: () -> Void
+        let onSwitchGeminiProfile: (String) -> Void
+        let onRestoreGeminiSnapshot: () -> Void
+        let onRefreshGemini: () -> Void
+        let onCreateGeminiSlot: () -> Void
+        let onManageGemini: () -> Void
         let onOpenSettings: () -> Void
         let onQuit: () -> Void
     }
@@ -47,8 +81,16 @@ final class StatusPopoverController: NSObject {
     private var outsideClickMonitor: Any?
     private var localKeyMonitor: Any?
 
+    private enum AccountTab {
+        case antigravity
+        case gemini
+    }
+
     // 折叠状态（默认精简压缩）
     private var pauseExpanded = false
+    private var activeAccountTab: AccountTab = .antigravity
+    private var antigravityAccountsExpanded = false
+    private var geminiProfilesExpanded = false
     private var devicesExpanded = false
     private var petControlsExpanded = false
 
@@ -61,6 +103,13 @@ final class StatusPopoverController: NSObject {
     private var primaryReminderButton: GlassPillButton?
     private var pauseActionRow: NSStackView?
     private var pauseOptionsRow: NSStackView?
+
+    private var antigravityTabButton: GlassPillButton?
+    private var geminiTabButton: GlassPillButton?
+    private var antigravityStatusBadge: GlassBadgeView?
+    private var antigravityRestoreButton: GlassPillButton?
+    private var antigravityRefreshButton: GlassPillButton?
+    private var antigravityRowsStack: NSStackView?
 
     private var batteryMenuToggleButton: GlassPillButton?
     private var batteryRefreshButton: GlassPillButton?
@@ -177,6 +226,7 @@ final class StatusPopoverController: NSObject {
 
         stack.addArrangedSubview(buildHeaderBar())
         stack.addArrangedSubview(buildReminderCard())
+        stack.addArrangedSubview(buildAntigravityCard())
         stack.addArrangedSubview(buildBatteryCard())
         stack.addArrangedSubview(buildCollapsiblePetCard())
         stack.addArrangedSubview(buildFooterBar())
@@ -263,6 +313,56 @@ final class StatusPopoverController: NSObject {
             v.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -13),
             v.topAnchor.constraint(equalTo: card.topAnchor, constant: 11),
             v.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -11)
+        ])
+        for item in v.arrangedSubviews {
+            item.widthAnchor.constraint(equalTo: v.widthAnchor).isActive = true
+        }
+        return card
+    }
+
+    private func buildAntigravityCard() -> NSView {
+        let card = GlassCardView(style: .elevated, cornerRadius: 15)
+        card.translatesAutoresizingMaskIntoConstraints = false
+
+        let agTab = GlassPillButton(title: "Antigravity", tone: .accent, height: 22,
+                                    target: self, action: #selector(handleSelectAntigravityTab))
+        agTab.horizontalPadding = 8
+        antigravityTabButton = agTab
+
+        let geminiTab = GlassPillButton(title: "Gemini", tone: .subtle, height: 22,
+                                        target: self, action: #selector(handleSelectGeminiTab))
+        geminiTab.horizontalPadding = 8
+        geminiTabButton = geminiTab
+
+        let refreshBtn = GlassPillButton(title: "", symbol: "arrow.clockwise", tone: .subtle, height: 22,
+                                         target: self, action: #selector(handleRefreshActiveAccountTab))
+        refreshBtn.isCircular = true
+        refreshBtn.toolTip = "刷新当前平台账号状态"
+        refreshBtn.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        refreshBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        antigravityRefreshButton = refreshBtn
+
+        let manageBtn = GlassPillButton(title: "管理", symbol: "chevron.right", tone: .subtle, height: 22,
+                                        target: self, action: #selector(handleManageActiveAccountTab))
+        manageBtn.symbolOnTrailing = true
+        manageBtn.horizontalPadding = 8
+
+        let header = GlassUI.hStack([agTab, geminiTab, GlassUI.spacer(), refreshBtn, manageBtn], spacing: 5)
+
+        let rows = NSStackView()
+        rows.orientation = .vertical
+        rows.alignment = .leading
+        rows.spacing = 6
+        antigravityRowsStack = rows
+
+        let v = GlassUI.vStack([header, GlassDividerView(), rows], spacing: 8)
+        v.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(v)
+        NSLayoutConstraint.activate([
+            v.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 13),
+            v.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -13),
+            v.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            v.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10)
         ])
         for item in v.arrangedSubviews {
             item.widthAnchor.constraint(equalTo: v.widthAnchor).isActive = true
@@ -470,6 +570,9 @@ final class StatusPopoverController: NSObject {
         }
         pauseOptionsRow?.isHidden = !pauseExpanded || snap.isPaused
 
+        // Antigravity 账号凭证保留与快捷切号（不查询额度、不驻留 AM 后台）
+        applyAntigravitySection(snap)
+
         // 设备与电量（默认只展示主设备，其余折叠）
         batteryMenuToggleButton?.tone = snap.showBatteryInMenuBar ? .accent : .subtle
         batteryMenuToggleButton?.title = snap.showBatteryInMenuBar ? "菜单栏已开" : "菜单栏已关"
@@ -517,6 +620,409 @@ final class StatusPopoverController: NSObject {
         }
         alwaysOnTopSwitch?.state = snap.alwaysOnTop ? .on : .off
         alwaysOnTopSwitch?.needsDisplay = true
+    }
+
+    private func applyAntigravitySection(_ snap: Snapshot) {
+        antigravityTabButton?.tone = (activeAccountTab == .antigravity) ? .accent : .subtle
+        geminiTabButton?.tone = (activeAccountTab == .gemini) ? .accent : .subtle
+
+        if activeAccountTab == .gemini {
+            applyGeminiTab(snap)
+            return
+        }
+
+        antigravityRefreshButton?.isEnabled = snap.antigravityCLIAvailable && !snap.antigravityIsBusy
+        antigravityRefreshButton?.toolTip = "刷新 Antigravity 账号状态（不查额度）"
+
+        guard let rows = antigravityRowsStack else { return }
+        for v in rows.arrangedSubviews { rows.removeArrangedSubview(v); v.removeFromSuperview() }
+
+        if !snap.antigravityCLIAvailable {
+            let hint = GlassUI.label("未检测到 am CLI，点「管理」指定路径或安装 Antigravity Manager",
+                                     size: 11.5, color: .secondaryLabelColor)
+            hint.maximumNumberOfLines = 2
+            hint.lineBreakMode = .byWordWrapping
+            rows.addArrangedSubview(hint)
+            if snap.antigravityAppInstalled || snap.antigravityIDEInstalled {
+                let launchRow = makeAntigravityLaunchBar(snap: snap, includeRestore: false, includeAdd: false)
+                rows.addArrangedSubview(launchRow)
+                launchRow.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+            }
+            return
+        }
+
+        let ordered = orderedAntigravityAccounts(snap.antigravityAccounts, active: snap.antigravityActiveAccount)
+        if ordered.isEmpty {
+            let emptyLabel = GlassUI.label(
+                snap.antigravityIsBusy ? (snap.antigravityBusyMessage ?? "正在读取账号…") : "暂无已保存账号，点击下方直接登录",
+                size: 11.5, color: .secondaryLabelColor
+            )
+            rows.addArrangedSubview(emptyLabel)
+            var emptyActions: [NSView] = []
+            if snap.antigravityAppInstalled {
+                let openBtn = GlassPillButton(title: "启动 App", symbol: "play.fill",
+                                              tone: .glass, height: 23,
+                                              target: self, action: #selector(handleLaunchAntigravityApp))
+                openBtn.horizontalPadding = 9
+                openBtn.isEnabled = !snap.antigravityIsBusy
+                emptyActions.append(openBtn)
+            }
+            let loginBtn = GlassPillButton(title: "添加账号", symbol: "person.badge.plus",
+                                           tone: .accent, height: 23,
+                                           target: self, action: #selector(handleLoginAntigravity))
+            loginBtn.horizontalPadding = 9
+            loginBtn.isEnabled = !snap.antigravityIsBusy
+            emptyActions.append(loginBtn)
+            emptyActions.append(GlassUI.spacer())
+            let btnRow = GlassUI.hStack(emptyActions, spacing: 6)
+            rows.addArrangedSubview(btnRow)
+            btnRow.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+        } else {
+            let limit = antigravityAccountsExpanded ? min(ordered.count, 6) : 1
+            for account in ordered.prefix(limit) {
+                let isCurrent = account.id == snap.antigravityActiveAccount?.id
+                let row = compactAntigravityAccountRow(
+                    account,
+                    isCurrent: isCurrent,
+                    syncedSummary: isCurrent ? snap.antigravitySyncedSummary : nil,
+                    disabledInteraction: snap.antigravityIsBusy || account.isUnavailable
+                )
+                rows.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+            }
+
+            if ordered.count > 1 {
+                let extra = ordered.count - 1
+                let foldBtn = GlassPillButton(
+                    title: antigravityAccountsExpanded ? "收起其余账号" : "快捷切号（其余 \(extra) 个）",
+                    symbol: antigravityAccountsExpanded ? "chevron.up" : "chevron.down",
+                    tone: antigravityAccountsExpanded ? .glass : .subtle,
+                    height: 22,
+                    target: self,
+                    action: #selector(handleToggleAntigravityAccounts)
+                )
+                foldBtn.symbolOnTrailing = true
+                foldBtn.horizontalPadding = 8
+                let foldRow = GlassUI.hStack([foldBtn, GlassUI.spacer()], spacing: 6)
+                rows.addArrangedSubview(foldRow)
+                foldRow.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+            }
+
+            let actionRow = makeAntigravityLaunchBar(snap: snap, includeRestore: true, includeAdd: true)
+            rows.addArrangedSubview(actionRow)
+            actionRow.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+        }
+
+        if let busy = snap.antigravityBusyMessage, snap.antigravityIsBusy {
+            let lbl = GlassUI.label(busy, size: 10.5, color: .systemBlue)
+            lbl.lineBreakMode = .byTruncatingTail
+            rows.addArrangedSubview(lbl)
+        } else if let err = snap.antigravityErrorMessage, !err.isEmpty {
+            let lbl = GlassUI.label(err, size: 10.5, color: .systemOrange)
+            lbl.maximumNumberOfLines = 2
+            lbl.lineBreakMode = .byWordWrapping
+            rows.addArrangedSubview(lbl)
+        } else if snap.antigravityAMGUIRunning {
+            let lbl = GlassUI.label("提示：Antigravity Manager 界面正在后台运行，可在「管理」中一键停止",
+                                    size: 10.5, color: .secondaryLabelColor)
+            lbl.maximumNumberOfLines = 2
+            lbl.lineBreakMode = .byWordWrapping
+            rows.addArrangedSubview(lbl)
+        }
+    }
+
+    private func applyGeminiTab(_ snap: Snapshot) {
+        antigravityRefreshButton?.isEnabled = !snap.geminiIsBusy
+        antigravityRefreshButton?.toolTip = "刷新 Gemini 槽位与快照状态"
+
+        guard let rows = antigravityRowsStack else { return }
+        for v in rows.arrangedSubviews { rows.removeArrangedSubview(v); v.removeFromSuperview() }
+
+        let ordered = orderedGeminiProfiles(snap.geminiProfiles, active: snap.geminiActiveProfile)
+        if ordered.isEmpty {
+            let msg = snap.geminiAppInstalled
+                ? "暂未发现已登录槽位，请先启动 Gemini 登录"
+                : "未检测到 /Applications/Gemini.app"
+            let emptyLabel = GlassUI.label(msg, size: 11.5, color: .secondaryLabelColor)
+            emptyLabel.maximumNumberOfLines = 2
+            emptyLabel.lineBreakMode = .byWordWrapping
+            rows.addArrangedSubview(emptyLabel)
+        } else {
+            let limit = geminiProfilesExpanded ? min(ordered.count, 6) : 1
+            for profile in ordered.prefix(limit) {
+                let isCurrent = profile.alias == snap.geminiActiveProfile?.alias
+                let row = compactGeminiProfileRow(
+                    profile,
+                    isCurrent: isCurrent,
+                    disabledInteraction: snap.geminiIsBusy
+                )
+                rows.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+            }
+
+            if ordered.count > 1 {
+                let extra = ordered.count - 1
+                let foldBtn = GlassPillButton(
+                    title: geminiProfilesExpanded ? "收起其余槽位" : "快捷切号（其余 \(extra) 个）",
+                    symbol: geminiProfilesExpanded ? "chevron.up" : "chevron.down",
+                    tone: geminiProfilesExpanded ? .glass : .subtle,
+                    height: 22,
+                    target: self,
+                    action: #selector(handleToggleGeminiProfiles)
+                )
+                foldBtn.symbolOnTrailing = true
+                foldBtn.horizontalPadding = 8
+                let foldRow = GlassUI.hStack([foldBtn, GlassUI.spacer()], spacing: 6)
+                rows.addArrangedSubview(foldRow)
+                foldRow.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+            }
+        }
+
+        var actionViews: [NSView] = []
+        if snap.geminiAppInstalled {
+            let launchBtn = GlassPillButton(
+                title: "启动 Gemini",
+                symbol: "play.fill",
+                tone: .accent,
+                height: 23,
+                target: self,
+                action: #selector(handleLaunchGemini)
+            )
+            launchBtn.horizontalPadding = 9
+            launchBtn.isEnabled = !snap.geminiIsBusy
+            launchBtn.toolTip = "校验并自动恢复当前槽位快照后启动 Gemini.app"
+            actionViews.append(launchBtn)
+        }
+        actionViews.append(GlassUI.spacer())
+        if snap.geminiActiveProfile?.hasSnapshotBackup == true {
+            let restoreBtn = GlassPillButton(
+                title: "恢复",
+                symbol: "key.fill",
+                tone: snap.geminiNeedsRestore ? .accent : .subtle,
+                height: 23,
+                target: self,
+                action: #selector(handleRestoreGeminiSnapshot)
+            )
+            restoreBtn.horizontalPadding = 8
+            restoreBtn.isEnabled = !snap.geminiIsBusy
+            restoreBtn.toolTip = "从本地 0600 快照恢复当前 Gemini 槽位登录凭证"
+            actionViews.append(restoreBtn)
+        }
+        let addSlotBtn = GlassPillButton(
+            title: "",
+            symbol: "plus",
+            tone: .subtle,
+            height: 23,
+            target: self,
+            action: #selector(handleCreateGeminiSlot)
+        )
+        addSlotBtn.isCircular = true
+        addSlotBtn.widthAnchor.constraint(equalToConstant: 23).isActive = true
+        addSlotBtn.heightAnchor.constraint(equalToConstant: 23).isActive = true
+        addSlotBtn.isEnabled = !snap.geminiIsBusy && snap.geminiAppInstalled
+        addSlotBtn.toolTip = "新增独立槽位并启动 Gemini 登录新账号"
+        actionViews.append(addSlotBtn)
+
+        let actionRow = GlassUI.hStack(actionViews, spacing: 5)
+        rows.addArrangedSubview(actionRow)
+        actionRow.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+
+        if let busy = snap.geminiBusyMessage, snap.geminiIsBusy {
+            let lbl = GlassUI.label(busy, size: 10.5, color: .systemBlue)
+            lbl.lineBreakMode = .byTruncatingTail
+            rows.addArrangedSubview(lbl)
+        } else if let err = snap.geminiErrorMessage, !err.isEmpty {
+            let lbl = GlassUI.label(err, size: 10.5, color: .systemOrange)
+            lbl.maximumNumberOfLines = 2
+            lbl.lineBreakMode = .byWordWrapping
+            rows.addArrangedSubview(lbl)
+        }
+    }
+
+    private func orderedGeminiProfiles(_ profiles: [GeminiDesktopProfile],
+                                       active: GeminiDesktopProfile?) -> [GeminiDesktopProfile] {
+        guard let active else { return profiles }
+        var result: [GeminiDesktopProfile] = []
+        if let first = profiles.first(where: { $0.alias == active.alias }) {
+            result.append(first)
+        }
+        for p in profiles where p.alias != active.alias {
+            result.append(p)
+        }
+        return result
+    }
+
+    private func compactGeminiProfileRow(_ profile: GeminiDesktopProfile,
+                                         isCurrent: Bool,
+                                         disabledInteraction: Bool) -> NSView {
+        let iconTint: NSColor = !profile.hasAnyValidAuth
+            ? .systemOrange
+            : (isCurrent ? .controlAccentColor : .secondaryLabelColor)
+        let icon = GlassIconWell(symbol: "sparkle", diameter: 26, tint: iconTint)
+
+        let titleLabel = GlassUI.label(profile.displayName, size: 12, weight: isCurrent ? .semibold : .regular)
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        let subLabel = GlassUI.label(profile.statusSummary, size: 10.5, color: .secondaryLabelColor)
+        subLabel.lineBreakMode = .byTruncatingMiddle
+
+        let tagLabel: NSTextField
+        if !profile.hasAnyValidAuth {
+            tagLabel = GlassUI.label("待登录", size: 10.5, weight: .medium, color: .systemOrange)
+        } else if isCurrent {
+            tagLabel = GlassUI.label("当前", size: 10.5, weight: .semibold, color: .systemGreen)
+        } else {
+            tagLabel = GlassUI.label("切换", size: 10.5, weight: .medium, color: .controlAccentColor)
+        }
+        tagLabel.setContentHuggingPriority(.required, for: .horizontal)
+        tagLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let textStack = GlassUI.vStack([titleLabel, subLabel], spacing: 1)
+        let content = GlassUI.hStack([icon, textStack, GlassUI.spacer(), tagLabel], spacing: 8, alignment: .centerY)
+
+        let row = ClickableActionRow(enabled: !disabledInteraction, onClick: { [weak self] in
+            self?.actions.onSwitchGeminiProfile(profile.alias)
+            self?.close()
+        })
+        content.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 4),
+            content.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -4),
+            content.topAnchor.constraint(equalTo: row.topAnchor, constant: 4),
+            content.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -4)
+        ])
+        return row
+    }
+
+    private func makeAntigravityLaunchBar(snap: Snapshot,
+                                          includeRestore: Bool,
+                                          includeAdd: Bool) -> NSView {
+        var views: [NSView] = []
+        if snap.antigravityAppInstalled {
+            let appBtn = GlassPillButton(
+                title: "启动 App",
+                symbol: "play.fill",
+                tone: .accent,
+                height: 23,
+                target: self,
+                action: #selector(handleLaunchAntigravityApp)
+            )
+            appBtn.horizontalPadding = 9
+            appBtn.isEnabled = !snap.antigravityIsBusy
+            appBtn.toolTip = "先同步当前账号登录凭证，再启动 Antigravity"
+            views.append(appBtn)
+        }
+        if snap.antigravityIDEInstalled {
+            let ideBtn = GlassPillButton(
+                title: "IDE",
+                tone: .glass,
+                height: 23,
+                target: self,
+                action: #selector(handleLaunchAntigravityIDE)
+            )
+            ideBtn.horizontalPadding = 8
+            ideBtn.isEnabled = !snap.antigravityIsBusy
+            ideBtn.toolTip = "先同步当前账号登录凭证，再启动 Antigravity IDE"
+            views.append(ideBtn)
+        }
+        views.append(GlassUI.spacer())
+        if includeRestore {
+            let restoreBtn = GlassPillButton(
+                title: "恢复",
+                symbol: "key.fill",
+                tone: snap.antigravityHasLoggedOutTarget ? .accent : .subtle,
+                height: 23,
+                target: self,
+                action: #selector(handleRestoreAntigravity)
+            )
+            restoreBtn.horizontalPadding = 8
+            restoreBtn.isEnabled = !snap.antigravityIsBusy
+            restoreBtn.toolTip = "立即重新注入当前记住的登录凭证"
+            antigravityRestoreButton = restoreBtn
+            views.append(restoreBtn)
+        }
+        if includeAdd {
+            let addBtn = GlassPillButton(
+                title: "",
+                symbol: "plus",
+                tone: .subtle,
+                height: 23,
+                target: self,
+                action: #selector(handleLoginAntigravity)
+            )
+            addBtn.isCircular = true
+            addBtn.widthAnchor.constraint(equalToConstant: 23).isActive = true
+            addBtn.heightAnchor.constraint(equalToConstant: 23).isActive = true
+            addBtn.isEnabled = !snap.antigravityIsBusy
+            addBtn.toolTip = "添加新账号（浏览器登录）"
+            views.append(addBtn)
+        }
+        return GlassUI.hStack(views, spacing: 5)
+    }
+
+    private func orderedAntigravityAccounts(_ accounts: [AntigravityAccount], active: AntigravityAccount?) -> [AntigravityAccount] {
+        guard let active else { return accounts }
+        var result: [AntigravityAccount] = []
+        if let first = accounts.first(where: { $0.id == active.id }) {
+            result.append(first)
+        }
+        for acc in accounts where acc.id != active.id {
+            result.append(acc)
+        }
+        return result
+    }
+
+    private func compactAntigravityAccountRow(_ account: AntigravityAccount,
+                                               isCurrent: Bool,
+                                               syncedSummary: String?,
+                                               disabledInteraction: Bool) -> NSView {
+        let iconTint: NSColor = account.isUnavailable
+            ? .systemRed
+            : (isCurrent ? .controlAccentColor : .secondaryLabelColor)
+        let iconSymbol = isCurrent ? "person.crop.circle.badge.checkmark" : "person.crop.circle"
+        let icon = GlassIconWell(symbol: iconSymbol, diameter: 26, tint: iconTint)
+
+        let titleLabel = GlassUI.label(account.displayName, size: 12, weight: isCurrent ? .semibold : .regular)
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        let subtitleText: String
+        if let syncedSummary, !syncedSummary.isEmpty {
+            subtitleText = "\(account.email) · \(syncedSummary)"
+        } else {
+            subtitleText = account.email
+        }
+        let subLabel = GlassUI.label(subtitleText, size: 10.5, color: .secondaryLabelColor)
+        subLabel.lineBreakMode = .byTruncatingMiddle
+
+        let tagLabel: NSTextField
+        if account.banned {
+            tagLabel = GlassUI.label("受限", size: 10.5, weight: .semibold, color: .systemRed)
+        } else if account.disabled {
+            tagLabel = GlassUI.label("停用", size: 10.5, weight: .medium, color: .secondaryLabelColor)
+        } else if isCurrent {
+            tagLabel = GlassUI.label("当前", size: 10.5, weight: .semibold, color: .systemGreen)
+        } else {
+            tagLabel = GlassUI.label("切换", size: 10.5, weight: .medium, color: .controlAccentColor)
+        }
+        tagLabel.setContentHuggingPriority(.required, for: .horizontal)
+        tagLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let textStack = GlassUI.vStack([titleLabel, subLabel], spacing: 1)
+        let content = GlassUI.hStack([icon, textStack, GlassUI.spacer(), tagLabel], spacing: 8, alignment: .centerY)
+
+        let row = ClickableActionRow(enabled: !disabledInteraction, onClick: { [weak self] in
+            self?.actions.onSwitchAntigravityAccount(account)
+        })
+        content.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 4),
+            content.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -4),
+            content.topAnchor.constraint(equalTo: row.topAnchor, constant: 4),
+            content.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -4)
+        ])
+        return row
     }
 
     private func orderedDevices(_ devices: [BatteryDevice], selectedID: String) -> [BatteryDevice] {
@@ -651,6 +1157,33 @@ final class StatusPopoverController: NSObject {
         refresh()
     }
     @objc private func handleResume() { actions.onResume(); refresh() }
+    @objc private func handleSelectAntigravityTab() { activeAccountTab = .antigravity; refresh() }
+    @objc private func handleSelectGeminiTab() { activeAccountTab = .gemini; refresh() }
+    @objc private func handleRefreshActiveAccountTab() {
+        switch activeAccountTab {
+        case .antigravity: actions.onRefreshAntigravity()
+        case .gemini: actions.onRefreshGemini()
+        }
+        refresh()
+    }
+    @objc private func handleManageActiveAccountTab() {
+        close()
+        switch activeAccountTab {
+        case .antigravity: actions.onManageAntigravity()
+        case .gemini: actions.onManageGemini()
+        }
+    }
+    @objc private func handleLaunchAntigravityApp() { actions.onLaunchAntigravity(.app); close() }
+    @objc private func handleLaunchAntigravityIDE() { actions.onLaunchAntigravity(.ide); close() }
+    @objc private func handleToggleAntigravityAccounts() { antigravityAccountsExpanded.toggle(); refresh() }
+    @objc private func handleRestoreAntigravity() { actions.onRestoreAntigravityLogin(); refresh() }
+    @objc private func handleRefreshAntigravity() { actions.onRefreshAntigravity(); refresh() }
+    @objc private func handleLoginAntigravity() { actions.onLoginAntigravityAccount(); refresh() }
+    @objc private func handleManageAntigravity() { close(); actions.onManageAntigravity() }
+    @objc private func handleToggleGeminiProfiles() { geminiProfilesExpanded.toggle(); refresh() }
+    @objc private func handleLaunchGemini() { actions.onLaunchGemini(); close() }
+    @objc private func handleRestoreGeminiSnapshot() { actions.onRestoreGeminiSnapshot(); refresh() }
+    @objc private func handleCreateGeminiSlot() { actions.onCreateGeminiSlot(); close() }
     @objc private func handleToggleDevices() { devicesExpanded.toggle(); refresh() }
     @objc private func handleTogglePetSection() { petControlsExpanded.toggle(); refresh() }
     @objc private func handleSelectScale(_ sender: NSButton) {
@@ -777,6 +1310,59 @@ private final class ClickableGlassRow: NSView {
     override func mouseExited(with event: NSEvent) { hovered = false; updateBg() }
     override func mouseUp(with event: NSEvent) {
         if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick(device) }
+    }
+
+    private func updateBg() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let dark = GlassTheme.isDark(effectiveAppearance)
+            layer?.backgroundColor = hovered
+                ? (dark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.045)).cgColor
+                : NSColor.clear.cgColor
+        }
+    }
+}
+
+private final class ClickableActionRow: NSView {
+    private let enabled: Bool
+    private let onClick: () -> Void
+    private var hovered = false
+    private var tracking: NSTrackingArea?
+
+    init(enabled: Bool, onClick: @escaping () -> Void) {
+        self.enabled = enabled
+        self.onClick = onClick
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard enabled else { return }
+        hovered = true
+        updateBg()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        updateBg()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard enabled else { return }
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick() }
     }
 
     private func updateBg() {

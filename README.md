@@ -6,8 +6,7 @@
 
 Swift / AppKit 实现 · 无 Python 运行时 · 106 段透明动画 · 全程本地运行、不联网
 
-<img src="docs/status-panel.png" width="240" alt="菜单栏控制面板">
-<img src="docs/settings-window.jpg" width="500" alt="提醒节奏设置">
+<img src="docs/screenshot.png" width="380" alt="LuckyPet 提醒气泡">
 
 </div>
 
@@ -63,6 +62,12 @@ Swift / AppKit 实现 · 无 Python 运行时 · 106 段透明动画 · 全程�
 运行 `bash scripts/test_device_battery.sh` 验证设备选择、断连、同名设备隔离、耳机多电量、配置迁移及真实 AppKit 按钮；报告及明暗预览保存在 `inspection/device-battery/`。测试使用模拟设备，不会配对或连接真实蓝牙设备。
 运行 `bash scripts/test_mouse_battery.sh` 回归验证原有鼠标读取、每小时调度和菜单 / 设置同步，使用隔离配置，产物在 `inspection/mouse-battery/`。
 
+**账号与登录状态（可选）**
+
+- Antigravity：保留本地登录凭证、自动备份与恢复，支持在 App / IDE / CLI 目标间快速切换账号；可关闭 AM 后台运行，不查询额度。
+- Gemini 桌面版：识别本地登录槽位，使用 0600 权限快照防止掉登，支持槽位切换、启动与恢复；不读取钥匙串、不查询额度。
+- 所有账号数据仅保存在本机，不随源码或安装包分发。测试使用 Mock CLI 和隔离目录，不触碰真实账号库。
+
 ## 系统要求
 
 - macOS 13 或更高
@@ -73,9 +78,29 @@ Swift / AppKit 实现 · 无 Python 运行时 · 106 段透明动画 · 全程�
 
 ### 方式一：下载打包好的应用
 
-当前仓库**不提供预编译安装包**，历史版本（`v1.0.0`–`v1.3.1`）的发布包与 tag 已移除。
+2K 素材使包体达到 **2.42 GiB**，超过 GitHub 单文件 2 GiB 上限，因此 `v1.5.2` 的发布包切成两个分卷：
 
-请使用下方「方式二：从源码构建」。无论自行构建还是使用他人分享的构建产物，首次打开都需 **右键 → 打开**（本项目使用 ad-hoc 签名，未做 Apple 公证）。
+| 文件 | 大小 |
+|---|---|
+| `LuckyPet-1.5.2-arm64.zip.001` | 1.77 GiB |
+| `LuckyPet-1.5.2-arm64.zip.002` | 668 MiB |
+
+把两个文件下载到同一目录，在终端合并后解压：
+
+```bash
+cat LuckyPet-1.5.2-arm64.zip.001 LuckyPet-1.5.2-arm64.zip.002 > LuckyPet.zip
+unzip LuckyPet.zip
+```
+
+合并后的完整包 SHA-256（可选核对）：
+
+```text
+a63f2058147715d676cae4066a610d23a91351fc84318e4f4102c31f683bd567
+```
+
+把解压出的 `LuckyPet.app` 拖到「应用程序」文件夹。
+
+首次打开需 **右键 → 打开**（本项目使用 ad-hoc 签名，未做 Apple 公证）。
 
 ### 方式二：从源码构建
 

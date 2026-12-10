@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }()
     private lazy var deviceBattery = DeviceBatteryMonitor(mouse: mouseBattery, keyboard: keyboardBattery, bluetooth: BluetoothBatteryService())
     private var batteryDevicesWindow: BatteryDevicesWindowController?
+    private let antigravity = AntigravityAccountManager()
+    private let gemini = GeminiDesktopAccountManager()
     private var idleTimer: Timer?
     private var hidePet = false
 
@@ -76,6 +78,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                                 lowBatteryAlertEnabled: prefs.lowBatteryAlertEnabled)
         settings.onManageBattery = { [weak self] in self?.actionManageBattery() }
         settings.onEnterBatterySection = { [weak self] in self?.deviceBattery.refresh() }
+        wireAntigravity()
+        wireGemini()
         scheduleIdleActions()
 
         NotificationCenter.default.addObserver(
@@ -372,6 +376,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        antigravity.stop()
+        gemini.stop()
         deviceBattery.setEnabled(false)
         deviceBattery.setLowBatteryAlertEnabled(false)
         deviceBattery.setBrowsing(false)
@@ -421,9 +427,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                         remainingSeconds: 0, intervalMinutes: 45, pausedRemaining: nil,
                         todayCount: 0, hidePet: false, petScale: 0.7, alwaysOnTop: true,
                         showBatteryInMenuBar: false, selectedDeviceID: BatteryDevice.mouseID,
-                        devices: [], isBatteryRefreshing: false
+                        devices: [], isBatteryRefreshing: false,
+                        antigravityCLIAvailable: false, antigravityKeepLoginEnabled: true,
+                        antigravityTarget: .all, antigravityAccounts: [],
+                        antigravityActiveAccount: nil, antigravitySyncedSummary: "",
+                        antigravityHasLoggedOutTarget: false, antigravityIsBusy: false,
+                        antigravityBusyMessage: nil, antigravityStatusMessage: nil,
+                        antigravityErrorMessage: nil, antigravityAMGUIRunning: false,
+                        antigravityAppInstalled: false, antigravityIDEInstalled: false,
+                        geminiAppInstalled: false, geminiKeepLoginEnabled: true,
+                        geminiProfiles: [], geminiActiveProfile: nil,
+                        geminiNeedsRestore: false, geminiIsBusy: false,
+                        geminiBusyMessage: nil, geminiErrorMessage: nil
                     )
                 }
+                let activeAG = self.antigravity.activeAccount
+                let syncedSummary = activeAG.map { self.antigravity.syncedHostsSummary(for: $0.email) } ?? ""
                 return StatusPopoverController.Snapshot(
                     reminderEnabled: self.prefs.reminderEnabled,
                     isPaused: self.reminder.isPaused,
@@ -438,7 +457,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                     showBatteryInMenuBar: self.prefs.showMouseBattery,
                     selectedDeviceID: self.deviceBattery.effectiveSelectedID,
                     devices: self.deviceBattery.devices,
-                    isBatteryRefreshing: self.deviceBattery.isRefreshing
+                    isBatteryRefreshing: self.deviceBattery.isRefreshing,
+                    antigravityCLIAvailable: self.antigravity.isCLIAvailable,
+                    antigravityKeepLoginEnabled: self.antigravity.keepLoginEnabled,
+                    antigravityTarget: self.antigravity.switchTarget,
+                    antigravityAccounts: self.antigravity.accounts,
+                    antigravityActiveAccount: activeAG,
+                    antigravitySyncedSummary: syncedSummary,
+                    antigravityHasLoggedOutTarget: self.antigravity.hasLoggedOutTarget,
+                    antigravityIsBusy: self.antigravity.isBusy,
+                    antigravityBusyMessage: self.antigravity.busyMessage,
+                    antigravityStatusMessage: self.antigravity.lastStatusMessage,
+                    antigravityErrorMessage: self.antigravity.lastErrorMessage,
+                    antigravityAMGUIRunning: self.antigravity.isAMGUIRunning,
+                    antigravityAppInstalled: self.antigravity.isAntigravityAppInstalled,
+                    antigravityIDEInstalled: self.antigravity.isAntigravityIDEInstalled,
+                    geminiAppInstalled: self.gemini.isGeminiAppInstalled,
+                    geminiKeepLoginEnabled: self.gemini.keepLoginEnabled,
+                    geminiProfiles: self.gemini.profiles,
+                    geminiActiveProfile: self.gemini.activeProfile,
+                    geminiNeedsRestore: self.gemini.needsCredentialRestore,
+                    geminiIsBusy: self.gemini.isBusy,
+                    geminiBusyMessage: self.gemini.busyMessage,
+                    geminiErrorMessage: self.gemini.lastErrorMessage
                 )
             },
             actions: StatusPopoverController.Actions(
@@ -464,6 +505,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 onSelectDevice: { [weak self] device in self?.selectBatteryDevice(device) },
                 onRefreshBattery: { [weak self] in self?.actionRefreshMouseBattery() },
                 onManageBattery: { [weak self] in self?.actionManageBattery() },
+                onLaunchAntigravity: { [weak self] target in
+                    self?.antigravity.launchAntigravity(target: target)
+                },
+                onSwitchAntigravityAccount: { [weak self] account in
+                    self?.antigravity.switchAccount(account)
+                },
+                onRestoreAntigravityLogin: { [weak self] in
+                    self?.antigravity.restoreCurrentLogin()
+                },
+                onRefreshAntigravity: { [weak self] in
+                    self?.antigravity.refresh(silent: false, restoreIfEmpty: true, ensureKeepLogin: false)
+                },
+                onLoginAntigravityAccount: { [weak self] in
+                    self?.antigravity.loginNewAccount()
+                },
+                onManageAntigravity: { [weak self] in
+                    self?.actionOpenAntigravitySettings()
+                },
+                onLaunchGemini: { [weak self] in
+                    self?.gemini.launchGemini()
+                },
+                onSwitchGeminiProfile: { [weak self] alias in
+                    self?.gemini.switchProfile(alias: alias, launchAfter: true)
+                },
+                onRestoreGeminiSnapshot: { [weak self] in
+                    self?.gemini.restoreActiveSnapshotNow(launchAfter: false)
+                },
+                onRefreshGemini: { [weak self] in
+                    self?.gemini.refresh(ensureKeepLogin: false)
+                },
+                onCreateGeminiSlot: { [weak self] in
+                    self?.gemini.createNewSlotAndLaunch()
+                },
+                onManageGemini: { [weak self] in
+                    self?.actionOpenGeminiSettings()
+                },
                 onOpenSettings: { [weak self] in self?.actionSettings() },
                 onQuit: { [weak self] in self?.actionQuit() }
             )
@@ -531,7 +608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         guard let reminder else { return }
 
         // 精简状态摘要行（合并标题、倒计时与今日次数）
-        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.4.1"
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.5.2"
         let statusText: String
         if !prefs.reminderEnabled {
             statusText = "提醒已关闭"
@@ -566,6 +643,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             menu.addItem(refresh)
         }
         menu.addItem(item("设备与电量…", #selector(actionManageBattery), ""))
+        menu.addItem(antigravityAccountMenuItem())
+        menu.addItem(geminiAccountMenuItem())
         menu.addItem(.separator())
 
         // 折叠组：提醒与互动
@@ -662,6 +741,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         menu.addItem(item("立即提醒", #selector(actionFireNow), ""))
         menu.addItem(item("暂停 30 分钟", #selector(actionPause30), ""))
         menu.addItem(.separator())
+        menu.addItem(antigravityAccountMenuItem())
+        menu.addItem(geminiAccountMenuItem())
         menu.addItem(item("提醒设置…", #selector(actionSettings), ""))
         menu.addItem(displayAssignmentMenuItem())
         menu.addItem(item("隐藏桌宠", #selector(actionToggleVisible), ""))
@@ -776,7 +857,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     @objc private func actionSettings() {
+        openSettings(initialSection: nil)
+    }
+
+    @objc private func actionOpenAntigravitySettings() {
+        openSettings(initialSection: .antigravity)
+    }
+
+    @objc private func actionOpenGeminiSettings() {
+        openSettings(initialSection: .gemini)
+    }
+
+    private func openSettings(initialSection: SettingsWindowController.Section?) {
         settings.show(prefs: prefs,
+                      initialSection: initialSection,
                       onChange: { [weak self] newPrefs in
                           guard let self else { return }
                           let oldTop = self.prefs.alwaysOnTop
@@ -790,6 +884,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                           self.deviceBattery.configure(enabled: newPrefs.showMouseBattery, selectedID: newPrefs.batteryDeviceID,
                                                        selectedName: newPrefs.batteryDeviceName,
                                                        lowBatteryAlertEnabled: newPrefs.lowBatteryAlertEnabled)
+                          self.antigravity.configure(from: newPrefs, triggerRefresh: false)
+                          self.gemini.configure(from: newPrefs, triggerRefresh: false)
                           self.updateStatusIcon()
                           self.batteryDevicesWindow?.update()
                           if self.statusPopover?.isShown == true { self.statusPopover?.refresh() }
@@ -813,6 +909,302 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                       onQuit: {
                           NSApp.terminate(nil)
                       })
+    }
+
+    // MARK: - Antigravity 凭证保留与快捷切号
+
+    private func wireAntigravity() {
+        antigravity.onChange = { [weak self] in
+            guard let self else { return }
+            self.settings.updateAntigravitySection()
+            if self.statusPopover?.isShown == true {
+                self.statusPopover?.refresh()
+            }
+        }
+        antigravity.onPreferredAccountAdopted = { [weak self] id, email in
+            guard let self else { return }
+            guard self.prefs.antigravityPreferredAccountID != id ||
+                    self.prefs.antigravityPreferredAccountEmail != email else { return }
+            self.prefs.antigravityPreferredAccountID = id
+            self.prefs.antigravityPreferredAccountEmail = email
+            self.prefs.save()
+        }
+        antigravity.onActionFeedback = { [weak self] message, ok in
+            guard let self else { return }
+            guard self.prefs.antigravityShowBubbleOnSwitch,
+                  !self.hidePet,
+                  !self.reminder.isScreenLocked,
+                  !self.pet.isReminderActive else { return }
+            let bubble = ok ? "\(message) 喵～" : "唔，\(message) 喵"
+            self.pet.showBubble(text: bubble, duration: 6)
+        }
+
+        settings.bindAntigravityManager(antigravity)
+        settings.onEnterAntigravitySection = { [weak self] in
+            self?.antigravity.refresh(silent: true, restoreIfEmpty: true, ensureKeepLogin: false)
+        }
+        settings.onAntigravityRefresh = { [weak self] in
+            self?.antigravity.refresh(silent: false, restoreIfEmpty: true, ensureKeepLogin: false)
+        }
+        settings.onAntigravitySwitch = { [weak self] account in
+            self?.antigravity.switchAccount(account)
+        }
+        settings.onAntigravityLaunch = { [weak self] target in
+            self?.antigravity.launchAntigravity(target: target)
+        }
+        settings.onAntigravityRestore = { [weak self] in
+            self?.antigravity.restoreCurrentLogin()
+        }
+        settings.onAntigravityLogin = { [weak self] in
+            self?.antigravity.loginNewAccount()
+        }
+        settings.onAntigravityBackup = { [weak self] in
+            self?.antigravity.backupCredentialsNow()
+        }
+        settings.onAntigravityRestoreBackup = { [weak self] in
+            self?.antigravity.restoreCredentialsFromBackup()
+        }
+        settings.onAntigravityStopAMBackground = { [weak self] in
+            self?.antigravity.disableAMBackgroundNow(stopRunningGUI: true)
+        }
+
+        let isIsolatedTest = ProcessInfo.processInfo.environment["LUCKY_PET_CONFIG_DIR"] != nil
+            || ProcessInfo.processInfo.environment["LUCKY_PET_SKIP_AM"] == "1"
+        antigravity.configure(from: prefs, triggerRefresh: false)
+        if !isIsolatedTest {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self else { return }
+                self.antigravity.refresh(
+                    silent: true,
+                    restoreIfEmpty: true,
+                    ensureKeepLogin: self.prefs.antigravityKeepLoginEnabled
+                )
+            }
+        }
+    }
+
+    private func antigravityAccountMenuItem() -> NSMenuItem {
+        let activeLabel = antigravity.activeAccount?.displayName
+        let title = activeLabel.map { "Antigravity 账号（\($0)）" } ?? "Antigravity 账号"
+        let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+
+        if antigravity.isAntigravityAppInstalled {
+            let launchApp = item("启动 Antigravity", #selector(actionLaunchAntigravityApp), "")
+            launchApp.isEnabled = !antigravity.isBusy
+            sub.addItem(launchApp)
+        }
+        if antigravity.isAntigravityIDEInstalled {
+            let launchIDE = item("启动 Antigravity IDE", #selector(actionLaunchAntigravityIDE), "")
+            launchIDE.isEnabled = !antigravity.isBusy
+            sub.addItem(launchIDE)
+        }
+        if antigravity.isAntigravityAppInstalled || antigravity.isAntigravityIDEInstalled {
+            sub.addItem(.separator())
+        }
+
+        if !antigravity.isCLIAvailable {
+            let missing = NSMenuItem(title: "未检测到 am CLI", action: nil, keyEquivalent: "")
+            missing.isEnabled = false
+            sub.addItem(missing)
+        } else if antigravity.accounts.isEmpty {
+            let empty = NSMenuItem(title: "暂无已保存账号", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            sub.addItem(empty)
+        } else {
+            let activeID = antigravity.activeAccount?.id
+            for account in antigravity.accounts {
+                let entryTitle = account.displayName == account.email
+                    ? account.email
+                    : "\(account.displayName)（\(account.email)）"
+                let entry = NSMenuItem(title: entryTitle,
+                                       action: #selector(actionSwitchAntigravityAccount(_:)),
+                                       keyEquivalent: "")
+                entry.target = self
+                entry.representedObject = account.id
+                entry.state = (account.id == activeID) ? .on : .off
+                entry.isEnabled = !antigravity.isBusy && !account.isUnavailable
+                sub.addItem(entry)
+            }
+        }
+
+        sub.addItem(.separator())
+        let restore = item("立即恢复当前登录凭证", #selector(actionRestoreAntigravityLogin), "")
+        restore.isEnabled = antigravity.isCLIAvailable && !antigravity.isBusy
+        sub.addItem(restore)
+
+        let login = item("添加新账号（浏览器登录）…", #selector(actionLoginAntigravityAccount), "")
+        login.isEnabled = antigravity.isCLIAvailable && !antigravity.isBusy
+        sub.addItem(login)
+
+        let refresh = item("刷新账号状态", #selector(actionRefreshAntigravity), "")
+        refresh.isEnabled = antigravity.isCLIAvailable && !antigravity.isBusy
+        sub.addItem(refresh)
+
+        sub.addItem(.separator())
+        sub.addItem(item("账号与凭证设置…", #selector(actionOpenAntigravitySettings), ""))
+        root.submenu = sub
+        return root
+    }
+
+    @objc private func actionLaunchAntigravityApp() {
+        antigravity.launchAntigravity(target: .app)
+    }
+
+    @objc private func actionLaunchAntigravityIDE() {
+        antigravity.launchAntigravity(target: .ide)
+    }
+
+    @objc private func actionSwitchAntigravityAccount(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let account = antigravity.accounts.first(where: { $0.id == id }) else { return }
+        antigravity.switchAccount(account)
+    }
+
+    @objc private func actionRestoreAntigravityLogin() {
+        antigravity.restoreCurrentLogin()
+    }
+
+    @objc private func actionLoginAntigravityAccount() {
+        antigravity.loginNewAccount()
+    }
+
+    @objc private func actionRefreshAntigravity() {
+        antigravity.refresh(silent: false, restoreIfEmpty: true, ensureKeepLogin: false)
+    }
+
+    // MARK: - Gemini 桌面版槽位切换与防掉登
+
+    private func wireGemini() {
+        gemini.onChange = { [weak self] in
+            guard let self else { return }
+            self.settings.updateGeminiSection()
+            if self.statusPopover?.isShown == true {
+                self.statusPopover?.refresh()
+            }
+        }
+        gemini.onPreferredAliasAdopted = { [weak self] alias in
+            guard let self else { return }
+            guard self.prefs.geminiPreferredAlias != alias else { return }
+            self.prefs.geminiPreferredAlias = alias
+            self.prefs.save()
+        }
+        gemini.onActionFeedback = { [weak self] message, ok in
+            guard let self else { return }
+            guard self.prefs.geminiShowBubbleOnSwitch,
+                  !self.hidePet,
+                  !self.reminder.isScreenLocked,
+                  !self.pet.isReminderActive else { return }
+            let bubble = ok ? "\(message) 喵～" : "唔，\(message) 喵"
+            self.pet.showBubble(text: bubble, duration: 6)
+        }
+
+        settings.bindGeminiManager(gemini)
+        settings.onEnterGeminiSection = { [weak self] in
+            self?.gemini.refresh(ensureKeepLogin: false)
+        }
+        settings.onGeminiRefresh = { [weak self] in
+            self?.gemini.refresh(ensureKeepLogin: false)
+        }
+        settings.onGeminiSwitch = { [weak self] alias in
+            self?.gemini.switchProfile(alias: alias, launchAfter: true)
+        }
+        settings.onGeminiLaunch = { [weak self] in
+            self?.gemini.launchGemini()
+        }
+        settings.onGeminiCreateSlot = { [weak self] in
+            self?.gemini.createNewSlotAndLaunch()
+        }
+        settings.onGeminiBackupAll = { [weak self] in
+            self?.gemini.backupAllSnapshotsNow()
+        }
+        settings.onGeminiRestoreActive = { [weak self] in
+            self?.gemini.restoreActiveSnapshotNow(launchAfter: false)
+        }
+
+        let isIsolatedTest = ProcessInfo.processInfo.environment["LUCKY_PET_CONFIG_DIR"] != nil
+            || ProcessInfo.processInfo.environment["LUCKY_PET_SKIP_AM"] == "1"
+        gemini.configure(from: prefs, triggerRefresh: false)
+        if !isIsolatedTest {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+                guard let self else { return }
+                self.gemini.refresh(ensureKeepLogin: self.prefs.geminiKeepLoginEnabled)
+            }
+        }
+    }
+
+    private func geminiAccountMenuItem() -> NSMenuItem {
+        let activeLabel = gemini.activeProfile?.displayName
+        let title = activeLabel.map { "Gemini 桌面版（\($0)）" } ?? "Gemini 桌面版"
+        let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+
+        if gemini.isGeminiAppInstalled {
+            let launch = item("启动 Gemini", #selector(actionLaunchGemini), "")
+            launch.isEnabled = !gemini.isBusy
+            sub.addItem(launch)
+            sub.addItem(.separator())
+        }
+
+        if gemini.profiles.isEmpty {
+            let empty = NSMenuItem(title: "暂未发现已登录槽位", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            sub.addItem(empty)
+        } else {
+            let activeAlias = gemini.activeProfile?.alias
+            for profile in gemini.profiles {
+                let entryTitle = profile.displayName == profile.alias
+                    ? profile.alias
+                    : "\(profile.displayName)（\(profile.alias)）"
+                let entry = NSMenuItem(title: entryTitle,
+                                       action: #selector(actionSwitchGeminiProfile(_:)),
+                                       keyEquivalent: "")
+                entry.target = self
+                entry.representedObject = profile.alias
+                entry.state = (profile.alias == activeAlias) ? .on : .off
+                entry.isEnabled = !gemini.isBusy
+                sub.addItem(entry)
+            }
+        }
+
+        sub.addItem(.separator())
+        let restore = item("恢复当前槽位凭证快照", #selector(actionRestoreGeminiSnapshot), "")
+        restore.isEnabled = !gemini.isBusy && (gemini.activeProfile?.hasSnapshotBackup == true)
+        sub.addItem(restore)
+
+        let newSlot = item("新增槽位登录…", #selector(actionCreateGeminiSlot), "")
+        newSlot.isEnabled = !gemini.isBusy && gemini.isGeminiAppInstalled
+        sub.addItem(newSlot)
+
+        let refresh = item("刷新 Gemini 槽位", #selector(actionRefreshGemini), "")
+        refresh.isEnabled = !gemini.isBusy
+        sub.addItem(refresh)
+
+        sub.addItem(.separator())
+        sub.addItem(item("Gemini 账号设置…", #selector(actionOpenGeminiSettings), ""))
+        root.submenu = sub
+        return root
+    }
+
+    @objc private func actionLaunchGemini() {
+        gemini.launchGemini()
+    }
+
+    @objc private func actionSwitchGeminiProfile(_ sender: NSMenuItem) {
+        guard let alias = sender.representedObject as? String else { return }
+        gemini.switchProfile(alias: alias, launchAfter: true)
+    }
+
+    @objc private func actionRestoreGeminiSnapshot() {
+        gemini.restoreActiveSnapshotNow(launchAfter: false)
+    }
+
+    @objc private func actionCreateGeminiSlot() {
+        gemini.createNewSlotAndLaunch()
+    }
+
+    @objc private func actionRefreshGemini() {
+        gemini.refresh(ensureKeepLogin: false)
     }
 
     @objc private func actionOpenConfigDir() {

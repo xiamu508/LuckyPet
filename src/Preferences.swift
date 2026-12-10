@@ -49,6 +49,23 @@ struct Preferences: Codable {
     /// 指定桌宠所在的显示器；nil 表示跟随当前所在显示器。
     var preferredDisplayID: UInt32? = nil
 
+    // Antigravity 凭证保留与快捷切号（不查额度、不挂后台）
+    var antigravityKeepLoginEnabled: Bool = true
+    var antigravityAutoBackupCredentials: Bool = true
+    var antigravityDisableAMBackground: Bool = true
+    var antigravityShowBubbleOnSwitch: Bool = true
+    var antigravitySwitchTarget: String = "all"
+    var antigravityCLIPath: String = ""
+    var antigravityPreferredAccountID: String? = nil
+    var antigravityPreferredAccountEmail: String? = nil
+
+    // Gemini 桌面版（com.google.GeminiMacOS）槽位切换与快照防掉登（零钥匙串、不查额度）
+    var geminiKeepLoginEnabled: Bool = true
+    var geminiAutoBackupSnapshots: Bool = true
+    var geminiShowBubbleOnSwitch: Bool = true
+    var geminiPreferredAlias: String? = nil
+    var geminiProfileLabels: [String: String] = [:]
+
     // 运行时状态（不写入用户设置界面）
     var lastPositionX: Double? = nil
     var lastPositionY: Double? = nil
@@ -61,6 +78,12 @@ struct Preferences: Codable {
         case showSystemNotification, playSound, petScale, alwaysOnTop, randomActionsEnabled
         case clickMessages, launchAtLogin, showMouseBattery, preferredDisplayID
         case batteryDeviceID, batteryDeviceName, lowBatteryAlertEnabled
+        case antigravityKeepLoginEnabled, antigravityAutoBackupCredentials
+        case antigravityDisableAMBackground, antigravityShowBubbleOnSwitch
+        case antigravitySwitchTarget, antigravityCLIPath
+        case antigravityPreferredAccountID, antigravityPreferredAccountEmail
+        case geminiKeepLoginEnabled, geminiAutoBackupSnapshots
+        case geminiShowBubbleOnSwitch, geminiPreferredAlias, geminiProfileLabels
         case lastPositionX, lastPositionY
     }
 
@@ -90,6 +113,19 @@ struct Preferences: Codable {
         batteryDeviceName = try c.decodeIfPresent(String.self, forKey: .batteryDeviceName)
         lowBatteryAlertEnabled = try c.decodeIfPresent(Bool.self, forKey: .lowBatteryAlertEnabled) ?? lowBatteryAlertEnabled
         preferredDisplayID = try c.decodeIfPresent(UInt32.self, forKey: .preferredDisplayID)
+        antigravityKeepLoginEnabled = try c.decodeIfPresent(Bool.self, forKey: .antigravityKeepLoginEnabled) ?? antigravityKeepLoginEnabled
+        antigravityAutoBackupCredentials = try c.decodeIfPresent(Bool.self, forKey: .antigravityAutoBackupCredentials) ?? antigravityAutoBackupCredentials
+        antigravityDisableAMBackground = try c.decodeIfPresent(Bool.self, forKey: .antigravityDisableAMBackground) ?? antigravityDisableAMBackground
+        antigravityShowBubbleOnSwitch = try c.decodeIfPresent(Bool.self, forKey: .antigravityShowBubbleOnSwitch) ?? antigravityShowBubbleOnSwitch
+        antigravitySwitchTarget = try c.decodeIfPresent(String.self, forKey: .antigravitySwitchTarget) ?? antigravitySwitchTarget
+        antigravityCLIPath = try c.decodeIfPresent(String.self, forKey: .antigravityCLIPath) ?? antigravityCLIPath
+        antigravityPreferredAccountID = try c.decodeIfPresent(String.self, forKey: .antigravityPreferredAccountID)
+        antigravityPreferredAccountEmail = try c.decodeIfPresent(String.self, forKey: .antigravityPreferredAccountEmail)
+        geminiKeepLoginEnabled = try c.decodeIfPresent(Bool.self, forKey: .geminiKeepLoginEnabled) ?? geminiKeepLoginEnabled
+        geminiAutoBackupSnapshots = try c.decodeIfPresent(Bool.self, forKey: .geminiAutoBackupSnapshots) ?? geminiAutoBackupSnapshots
+        geminiShowBubbleOnSwitch = try c.decodeIfPresent(Bool.self, forKey: .geminiShowBubbleOnSwitch) ?? geminiShowBubbleOnSwitch
+        geminiPreferredAlias = try c.decodeIfPresent(String.self, forKey: .geminiPreferredAlias)
+        geminiProfileLabels = try c.decodeIfPresent([String: String].self, forKey: .geminiProfileLabels) ?? geminiProfileLabels
         lastPositionX = try c.decodeIfPresent(Double.self, forKey: .lastPositionX)
         lastPositionY = try c.decodeIfPresent(Double.self, forKey: .lastPositionY)
     }

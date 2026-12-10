@@ -10,6 +10,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         case delivery
         case pet
         case battery
+        case antigravity
+        case gemini
         case about
 
         var title: String {
@@ -19,6 +21,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             case .delivery: return "提醒方式"
             case .pet: return "桌宠外观"
             case .battery: return "设备与电量"
+            case .antigravity: return "Antigravity"
+            case .gemini: return "Gemini 桌面版"
             case .about: return "关于"
             }
         }
@@ -30,7 +34,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             case .delivery: return "自定义系统通知、提示音与桌宠气泡停留时长"
             case .pet: return "调整桌宠显示屏幕、缩放大小与日常互动行为"
             case .battery: return "在菜单栏实时追踪外设电量，并在低电量时自动提醒"
-            case .about: return "完全本地运行，不联网、不上传任何隐私数据"
+            case .antigravity: return "保留登录凭证防掉登、快捷无感切号（不查额度、不挂 AM 后台）"
+            case .gemini: return "零钥匙串弹窗切换 macOS Gemini 槽位，本地快照防掉登（不查额度）"
+            case .about: return "原生 macOS 桌宠助手，轻量常驻、配置完全本地保存"
             }
         }
 
@@ -41,6 +47,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             case .delivery: return "sparkles"
             case .pet: return "fish"
             case .battery: return "battery.75percent"
+            case .antigravity: return "person.crop.circle.badge.checkmark"
+            case .gemini: return "sparkle"
             case .about: return "info.circle"
             }
         }
@@ -53,6 +61,25 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var onQuit: (() -> Void)?
     var onManageBattery: (() -> Void)?
     var onEnterBatterySection: (() -> Void)?
+    var onEnterAntigravitySection: (() -> Void)?
+    var onAntigravityRefresh: (() -> Void)?
+    var onAntigravitySwitch: ((AntigravityAccount) -> Void)?
+    var onAntigravityLaunch: ((AntigravitySwitchTarget) -> Void)?
+    var onAntigravityRestore: (() -> Void)?
+    var onAntigravityLogin: (() -> Void)?
+    var onAntigravityBackup: (() -> Void)?
+    var onAntigravityRestoreBackup: (() -> Void)?
+    var onAntigravityStopAMBackground: (() -> Void)?
+    var onEnterGeminiSection: (() -> Void)?
+    var onGeminiRefresh: (() -> Void)?
+    var onGeminiSwitch: ((String) -> Void)?
+    var onGeminiLaunch: (() -> Void)?
+    var onGeminiCreateSlot: (() -> Void)?
+    var onGeminiBackupAll: (() -> Void)?
+    var onGeminiRestoreActive: (() -> Void)?
+
+    private weak var antigravityManager: AntigravityAccountManager?
+    private weak var geminiManager: GeminiDesktopAccountManager?
 
     private var activeSection: Section = .reminder
     private var sidebarButtons: [Section: GlassSidebarItemButton] = [:]
@@ -91,6 +118,284 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var mouseBatteryToggle: GlassSwitchControl?
     private var lowBatteryAlertToggle: GlassSwitchControl?
     private var batterySelectionLabel: NSTextField?
+
+    private var agKeepLoginToggle: GlassSwitchControl?
+    private var agAutoBackupToggle: GlassSwitchControl?
+    private var agBubbleToggle: GlassSwitchControl?
+    private var agDisableAMBgToggle: GlassSwitchControl?
+    private var agTargetButtons: [AntigravitySwitchTarget: GlassPillButton] = [:]
+    private var agAccountsStack: NSStackView?
+    private var agStatusLabel: NSTextField?
+    private var agBackupStatusLabel: NSTextField?
+    private var agAMBgBadge: GlassBadgeView?
+    private var agCLIPathLabel: NSTextField?
+    private var agAccountIndex: [String: AntigravityAccount] = [:]
+    private var agActionButtons: [GlassPillButton] = []
+
+    private var geminiKeepLoginToggle: GlassSwitchControl?
+    private var geminiAutoBackupToggle: GlassSwitchControl?
+    private var geminiBubbleToggle: GlassSwitchControl?
+    private var geminiProfilesStack: NSStackView?
+    private var geminiStatusLabel: NSTextField?
+    private var geminiBackupStatusLabel: NSTextField?
+    private var geminiActionButtons: [GlassPillButton] = []
+
+    func bindGeminiManager(_ manager: GeminiDesktopAccountManager) {
+        geminiManager = manager
+        updateGeminiSection()
+    }
+
+    func updateGeminiSection() {
+        guard let manager = geminiManager else { return }
+        for btn in geminiActionButtons {
+            btn.isEnabled = !manager.isBusy
+        }
+
+        if let backupLbl = geminiBackupStatusLabel {
+            let count = manager.backedUpCount
+            if count > 0 {
+                if let date = manager.lastBackupDate {
+                    let fmt = DateFormatter()
+                    fmt.dateFormat = "MM-dd HH:mm"
+                    backupLbl.stringValue = "已保留 \(count) 个槽位快照（0600 权限 · 更新于 \(fmt.string(from: date))）"
+                } else {
+                    backupLbl.stringValue = "已保留 \(count) 个槽位快照（0600 权限）"
+                }
+            } else {
+                backupLbl.stringValue = "尚未生成本地快照（检测到有效 auth 凭证后自动保存）"
+            }
+        }
+
+        if let statusLbl = geminiStatusLabel {
+            if manager.isBusy, let busy = manager.busyMessage {
+                statusLbl.stringValue = busy
+                statusLbl.textColor = .systemBlue
+                statusLbl.isHidden = false
+            } else if let err = manager.lastErrorMessage, !err.isEmpty {
+                statusLbl.stringValue = err
+                statusLbl.textColor = .systemOrange
+                statusLbl.isHidden = false
+            } else if let ok = manager.lastStatusMessage, !ok.isEmpty {
+                statusLbl.stringValue = ok
+                statusLbl.textColor = .systemGreen
+                statusLbl.isHidden = false
+            } else {
+                statusLbl.stringValue = ""
+                statusLbl.isHidden = true
+            }
+        }
+
+        if let stack = geminiProfilesStack {
+            for v in stack.arrangedSubviews { stack.removeArrangedSubview(v); v.removeFromSuperview() }
+            if manager.profiles.isEmpty {
+                let text = manager.isGeminiAppInstalled
+                    ? "暂未发现 Gemini 登录槽位，点击「启动 Gemini」完成首次登录后刷新即可自动接管。"
+                    : "未检测到 /Applications/Gemini.app，请先安装 macOS 版 Gemini 桌面应用。"
+                let lbl = GlassUI.label(text, size: 12, color: .secondaryLabelColor)
+                lbl.maximumNumberOfLines = 2
+                lbl.lineBreakMode = .byWordWrapping
+                stack.addArrangedSubview(lbl)
+            } else {
+                let activeAlias = manager.activeProfile?.alias
+                for (index, profile) in manager.profiles.enumerated() {
+                    if index > 0 {
+                        let divider = GlassDividerView()
+                        stack.addArrangedSubview(divider)
+                        divider.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+                    }
+                    let row = makeGeminiProfileRow(profile, isCurrent: profile.alias == activeAlias, busy: manager.isBusy)
+                    stack.addArrangedSubview(row)
+                    row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+                }
+            }
+        }
+    }
+
+    private func makeGeminiProfileRow(_ profile: GeminiDesktopProfile,
+                                      isCurrent: Bool,
+                                      busy: Bool) -> NSView {
+        let tint: NSColor = !profile.hasAnyValidAuth ? .systemOrange : (isCurrent ? .controlAccentColor : .secondaryLabelColor)
+        let icon = GlassIconWell(symbol: "sparkle", diameter: 32, tint: tint)
+
+        var titleViews: [NSView] = [
+            GlassUI.label(profile.displayName, size: 13, weight: isCurrent ? .semibold : .medium)
+        ]
+        if isCurrent {
+            let b = GlassBadgeView()
+            b.configure(text: "当前", color: .systemGreen, showsDot: true)
+            titleViews.append(b)
+        } else if !profile.hasAnyValidAuth {
+            let b = GlassBadgeView()
+            b.configure(text: "待登录", color: .systemOrange, showsDot: false)
+            titleViews.append(b)
+        }
+
+        let sub = GlassUI.label(profile.statusSummary, size: 11, color: .secondaryLabelColor)
+        sub.lineBreakMode = .byTruncatingMiddle
+        let infoStack = GlassUI.vStack([GlassUI.hStack(titleViews, spacing: 6), sub], spacing: 2)
+
+        let renameBtn = GlassPillButton(
+            title: "改名",
+            tone: .subtle,
+            height: 25,
+            target: self,
+            action: #selector(geminiRenameTapped(_:))
+        )
+        renameBtn.identifier = NSUserInterfaceItemIdentifier(profile.alias)
+        renameBtn.horizontalPadding = 8
+
+        let switchBtn = GlassPillButton(
+            title: isCurrent ? "重新启动" : "切换并启动",
+            symbol: isCurrent ? "play.fill" : "arrow.left.arrow.right",
+            tone: isCurrent ? .glass : .accent,
+            height: 25,
+            target: self,
+            action: #selector(geminiSwitchTapped(_:))
+        )
+        switchBtn.identifier = NSUserInterfaceItemIdentifier(profile.alias)
+        switchBtn.isEnabled = !busy
+
+        return GlassUI.hStack([icon, infoStack, GlassUI.spacer(), renameBtn, switchBtn], spacing: 8, alignment: .centerY)
+    }
+
+    func bindAntigravityManager(_ manager: AntigravityAccountManager) {
+        antigravityManager = manager
+        updateAntigravitySection()
+    }
+
+    func updateAntigravitySection() {
+        guard let manager = antigravityManager else { return }
+        agAccountIndex = Dictionary(uniqueKeysWithValues: manager.accounts.map { ($0.id, $0) })
+
+        for btn in agActionButtons {
+            btn.isEnabled = manager.isCLIAvailable && !manager.isBusy
+        }
+
+        if let badge = agAMBgBadge {
+            if manager.isAMGUIRunning {
+                badge.configure(text: "AM 界面运行中", color: .systemOrange, showsDot: true)
+            } else {
+                badge.configure(text: "AM 零后台运行", color: .systemGreen, showsDot: true)
+            }
+        }
+
+        if let pathLabel = agCLIPathLabel {
+            if let path = manager.cliPath {
+                pathLabel.stringValue = path
+                pathLabel.textColor = .secondaryLabelColor
+            } else {
+                pathLabel.stringValue = "未检测到 am 可执行文件，请先安装 Antigravity Manager 或手动选择"
+                pathLabel.textColor = .systemOrange
+            }
+        }
+
+        if let backupLabel = agBackupStatusLabel {
+            if manager.backupFileExists {
+                if let date = manager.lastBackupDate {
+                    let fmt = DateFormatter()
+                    fmt.dateFormat = "MM-dd HH:mm"
+                    backupLabel.stringValue = "已在 LuckyPet 本地保留凭证（0600 权限 · 更新于 \(fmt.string(from: date))）"
+                } else {
+                    backupLabel.stringValue = "已在 LuckyPet 本地保留凭证备份（0600 权限）"
+                }
+            } else {
+                backupLabel.stringValue = "尚未创建本地凭证备份（首次刷新账号后自动保存）"
+            }
+        }
+
+        if let statusLabel = agStatusLabel {
+            if manager.isBusy, let busy = manager.busyMessage {
+                statusLabel.stringValue = busy
+                statusLabel.textColor = .systemBlue
+                statusLabel.isHidden = false
+            } else if let err = manager.lastErrorMessage, !err.isEmpty {
+                statusLabel.stringValue = err
+                statusLabel.textColor = .systemOrange
+                statusLabel.isHidden = false
+            } else if let ok = manager.lastStatusMessage, !ok.isEmpty {
+                statusLabel.stringValue = ok
+                statusLabel.textColor = .systemGreen
+                statusLabel.isHidden = false
+            } else {
+                statusLabel.stringValue = ""
+                statusLabel.isHidden = true
+            }
+        }
+
+        if let stack = agAccountsStack {
+            for v in stack.arrangedSubviews { stack.removeArrangedSubview(v); v.removeFromSuperview() }
+            if !manager.isCLIAvailable {
+                let lbl = GlassUI.label("请先安装 Antigravity Manager 或在下方选择 am CLI 路径。",
+                                        size: 12, color: .secondaryLabelColor)
+                stack.addArrangedSubview(lbl)
+            } else if manager.accounts.isEmpty {
+                let lbl = GlassUI.label("暂无已登录账号，点击「添加账号」在浏览器完成 Google 登录即可保存凭证。",
+                                        size: 12, color: .secondaryLabelColor)
+                lbl.maximumNumberOfLines = 2
+                lbl.lineBreakMode = .byWordWrapping
+                stack.addArrangedSubview(lbl)
+            } else {
+                let activeID = manager.activeAccount?.id
+                for (index, account) in manager.accounts.enumerated() {
+                    if index > 0 {
+                        let divider = GlassDividerView()
+                        stack.addArrangedSubview(divider)
+                        divider.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+                    }
+                    let isCurrent = account.id == activeID
+                    let hostSummary = manager.syncedHostsSummary(for: account.email)
+                    let row = makeAntigravityAccountRow(account, isCurrent: isCurrent,
+                                                        hostSummary: hostSummary,
+                                                        busy: manager.isBusy)
+                    stack.addArrangedSubview(row)
+                    row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+                }
+            }
+        }
+    }
+
+    private func makeAntigravityAccountRow(_ account: AntigravityAccount,
+                                           isCurrent: Bool,
+                                           hostSummary: String,
+                                           busy: Bool) -> NSView {
+        let tint: NSColor = account.isUnavailable ? .systemRed : (isCurrent ? .controlAccentColor : .secondaryLabelColor)
+        let icon = GlassIconWell(
+            symbol: isCurrent ? "person.crop.circle.badge.checkmark" : "person.crop.circle",
+            diameter: 32,
+            tint: tint
+        )
+
+        let nameRowViews: [NSView] = [
+            GlassUI.label(account.displayName, size: 13, weight: isCurrent ? .semibold : .medium)
+        ] + (isCurrent ? [{
+            let b = GlassBadgeView()
+            b.configure(text: "当前", color: .systemGreen, showsDot: true)
+            return b
+        }()] : []) + (account.isUnavailable ? [{
+            let b = GlassBadgeView()
+            b.configure(text: account.banned ? "受限" : "停用", color: .systemRed, showsDot: false)
+            return b
+        }()] : [])
+
+        let sub = GlassUI.label("\(account.email) · \(hostSummary)", size: 11, color: .secondaryLabelColor)
+        sub.lineBreakMode = .byTruncatingMiddle
+
+        let infoStack = GlassUI.vStack([GlassUI.hStack(nameRowViews, spacing: 6), sub], spacing: 2)
+
+        let btnTitle = isCurrent ? "重新注入" : "切换"
+        let btn = GlassPillButton(
+            title: btnTitle,
+            symbol: isCurrent ? "arrow.triangle.2.circlepath" : "arrow.left.arrow.right",
+            tone: isCurrent ? .glass : .accent,
+            height: 26,
+            target: self,
+            action: #selector(antigravitySwitchTapped(_:))
+        )
+        btn.identifier = NSUserInterfaceItemIdentifier(account.id)
+        btn.isEnabled = !busy && !account.isUnavailable
+
+        return GlassUI.hStack([icon, infoStack, GlassUI.spacer(), btn], spacing: 10, alignment: .centerY)
+    }
 
     func updateBatterySelection(_ updated: Preferences) {
         prefs?.batteryDeviceID = updated.batteryDeviceID
@@ -203,7 +508,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         let groups: [(String, [Section])] = [
             ("久坐提醒", [.reminder, .quiet, .delivery]),
-            ("桌宠与外设", [.pet, .battery]),
+            ("桌宠与工具", [.pet, .battery, .antigravity, .gemini]),
             ("其他", [.about])
         ]
         sidebarButtons.removeAll()
@@ -326,6 +631,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             .delivery: buildDeliverySection(initialPrefs),
             .pet: buildPetSection(initialPrefs),
             .battery: buildBatterySection(initialPrefs),
+            .antigravity: buildAntigravitySection(initialPrefs),
+            .gemini: buildGeminiSection(initialPrefs),
             .about: buildAboutSection()
         ]
 
@@ -386,6 +693,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         if section == .battery {
             onEnterBatterySection?()
+        } else if section == .antigravity {
+            onEnterAntigravitySection?()
+        } else if section == .gemini {
+            onEnterGeminiSection?()
         }
     }
 
@@ -791,15 +1102,259 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         return sectionStack([switchCard, deviceCard])
     }
 
+    private func buildAntigravitySection(_ prefs: Preferences) -> NSView {
+        agActionButtons.removeAll()
+
+        // 1. 账号列表与快捷切换卡片
+        let accountsStack = NSStackView()
+        accountsStack.orientation = .vertical
+        accountsStack.alignment = .leading
+        accountsStack.spacing = 10
+        accountsStack.translatesAutoresizingMaskIntoConstraints = false
+        agAccountsStack = accountsStack
+
+        let launchAppBtn = GlassPillButton(title: "启动 Antigravity", symbol: "play.fill", tone: .accent,
+                                           height: 27, target: self, action: #selector(antigravityLaunchAppTapped))
+        let launchIDEBtn = GlassPillButton(title: "启动 IDE", symbol: "play", tone: .glass,
+                                           height: 27, target: self, action: #selector(antigravityLaunchIDETapped))
+        let loginBtn = GlassPillButton(title: "添加账号", symbol: "person.badge.plus", tone: .glass,
+                                       height: 27, target: self, action: #selector(antigravityLoginTapped))
+        let restoreBtn = GlassPillButton(title: "恢复登录", symbol: "key.fill", tone: .glass,
+                                         height: 27, target: self, action: #selector(antigravityRestoreTapped))
+        let refreshBtn = GlassPillButton(title: "刷新", symbol: "arrow.clockwise", tone: .glass,
+                                         height: 27, target: self, action: #selector(antigravityRefreshTapped))
+        agActionButtons.append(contentsOf: [loginBtn, restoreBtn, refreshBtn])
+
+        var actionButtons: [NSView] = [launchAppBtn]
+        if AntigravityAccountManager.resolveHostAppURL(for: .ide) != nil {
+            actionButtons.append(launchIDEBtn)
+        }
+        actionButtons.append(contentsOf: [loginBtn, restoreBtn, refreshBtn, GlassUI.spacer()])
+        let actionRow = GlassUI.hStack(actionButtons, spacing: 7)
+
+        let statusLabel = GlassUI.label("", size: 11.5, color: .secondaryLabelColor)
+        statusLabel.maximumNumberOfLines = 2
+        statusLabel.lineBreakMode = .byWordWrapping
+        statusLabel.isHidden = true
+        agStatusLabel = statusLabel
+
+        let accountsCard = glassSectionCard(
+            title: "已保存账号与快捷切换（不查询额度）",
+            rows: [accountsStack, actionRow, statusLabel],
+            addDividers: true
+        )
+
+        // 2. 防掉登与本地凭证保留卡片
+        let keepLogin = GlassSwitchControl(
+            title: "打开 Antigravity 时自动保持登录凭证",
+            subtitle: "监听 Antigravity App / IDE 启动与系统唤醒，自动注入记住的账号凭证，避免反复重新登录",
+            on: prefs.antigravityKeepLoginEnabled,
+            target: self,
+            action: #selector(toggleAGKeepLogin(_:))
+        )
+        agKeepLoginToggle = keepLogin
+
+        let autoBackup = GlassSwitchControl(
+            title: "在 LuckyPet 本地自动保留凭证备份",
+            subtitle: "以仅本人可读权限（0600）保存凭证快照，本地账号库清空时可自动恢复",
+            on: prefs.antigravityAutoBackupCredentials,
+            target: self,
+            action: #selector(toggleAGAutoBackup(_:))
+        )
+        agAutoBackupToggle = autoBackup
+
+        let bubbleToggle = GlassSwitchControl(
+            title: "切号或自动恢复登录时桌宠气泡提示",
+            subtitle: "切换完成或自动补录登录凭证时由桌宠弹出简短反馈",
+            on: prefs.antigravityShowBubbleOnSwitch,
+            target: self,
+            action: #selector(toggleAGBubble(_:))
+        )
+        agBubbleToggle = bubbleToggle
+
+        agTargetButtons.removeAll()
+        let selectedTarget = AntigravitySwitchTarget(rawValue: prefs.antigravitySwitchTarget) ?? .all
+        var targetViews: [NSView] = [GlassUI.label("切号同步目标", size: 12.5, color: .secondaryLabelColor), GlassUI.spacer()]
+        for target in AntigravitySwitchTarget.allCases {
+            let btn = GlassPillButton(
+                title: target.shortTitle,
+                tone: target == selectedTarget ? .accent : .glass,
+                height: 24,
+                target: self,
+                action: #selector(antigravityTargetTapped(_:))
+            )
+            btn.identifier = NSUserInterfaceItemIdentifier(target.rawValue)
+            agTargetButtons[target] = btn
+            targetViews.append(btn)
+        }
+        let targetRow = GlassUI.hStack(targetViews, spacing: 6)
+
+        let backupStatus = GlassUI.label("尚未创建本地凭证备份", size: 11, color: .secondaryLabelColor)
+        backupStatus.maximumNumberOfLines = 2
+        backupStatus.lineBreakMode = .byWordWrapping
+        agBackupStatusLabel = backupStatus
+
+        let backupNowBtn = GlassPillButton(title: "立即备份", symbol: "externaldrive.badge.plus", tone: .glass,
+                                           height: 25, target: self, action: #selector(antigravityBackupTapped))
+        let restoreBackupBtn = GlassPillButton(title: "从备份恢复", symbol: "arrow.uturn.backward.circle", tone: .glass,
+                                               height: 25, target: self, action: #selector(antigravityRestoreBackupTapped))
+        agActionButtons.append(contentsOf: [backupNowBtn, restoreBackupBtn])
+        let backupRow = GlassUI.hStack([backupStatus, GlassUI.spacer(), backupNowBtn, restoreBackupBtn], spacing: 8)
+
+        let keepCard = glassSectionCard(
+            title: "凭证保留与防掉登",
+            rows: [keepLogin, autoBackup, bubbleToggle, targetRow, backupRow],
+            addDividers: true
+        )
+
+        // 3. AM 零后台驻留与 CLI 配置卡片
+        let bgBadge = GlassBadgeView()
+        bgBadge.configure(text: "AM 零后台运行", color: .systemGreen, showsDot: true)
+        agAMBgBadge = bgBadge
+
+        let stopBgBtn = GlassPillButton(title: "停止 AM 后台并关轮询", symbol: "stop.circle", tone: .glass,
+                                        height: 25, target: self, action: #selector(antigravityStopBgTapped))
+        let bgHeaderRow = GlassUI.hStack([
+            GlassUI.vStack([
+                GlassUI.label("Antigravity Manager 运行模式", size: 13),
+                GlassUI.label("LuckyPet 仅按需短时调用 am CLI，执行完立即退出，不挂后台", size: 11, color: .secondaryLabelColor)
+            ], spacing: 2),
+            GlassUI.spacer(),
+            bgBadge,
+            stopBgBtn
+        ], spacing: 8)
+
+        let disableBgToggle = GlassSwitchControl(
+            title: "自动关闭 AM 托盘常驻与额度轮询",
+            subtitle: "写入 am 配置关闭 tray、close-to-tray、quota-polling 与 auto-switch",
+            on: prefs.antigravityDisableAMBackground,
+            target: self,
+            action: #selector(toggleAGDisableAMBg(_:))
+        )
+        agDisableAMBgToggle = disableBgToggle
+
+        let pathLbl = GlassUI.label("正在探测 am 路径…", size: 11, color: .secondaryLabelColor)
+        pathLbl.lineBreakMode = .byTruncatingMiddle
+        agCLIPathLabel = pathLbl
+
+        let pickBtn = GlassPillButton(title: "选择 am…", tone: .glass, height: 24,
+                                      target: self, action: #selector(antigravityChooseCLITapped))
+        let autoDetectBtn = GlassPillButton(title: "自动探测", tone: .subtle, height: 24,
+                                            target: self, action: #selector(antigravityResetCLITapped))
+        let cliRow = GlassUI.hStack([
+            GlassUI.vStack([GlassUI.label("am CLI 路径", size: 12), pathLbl], spacing: 2),
+            GlassUI.spacer(),
+            pickBtn,
+            autoDetectBtn
+        ], spacing: 6)
+
+        let cliCard = glassSectionCard(
+            title: "零后台与 CLI 设置",
+            rows: [bgHeaderRow, disableBgToggle, cliRow],
+            addDividers: true
+        )
+
+        updateAntigravitySection()
+        return sectionStack([accountsCard, keepCard, cliCard])
+    }
+
+    private func buildGeminiSection(_ prefs: Preferences) -> NSView {
+        geminiActionButtons.removeAll()
+
+        let profilesStack = NSStackView()
+        profilesStack.orientation = .vertical
+        profilesStack.alignment = .leading
+        profilesStack.spacing = 10
+        profilesStack.translatesAutoresizingMaskIntoConstraints = false
+        geminiProfilesStack = profilesStack
+
+        let launchBtn = GlassPillButton(title: "启动 Gemini", symbol: "play.fill", tone: .accent,
+                                        height: 27, target: self, action: #selector(geminiLaunchTapped))
+        let newSlotBtn = GlassPillButton(title: "新增槽位登录", symbol: "person.badge.plus", tone: .glass,
+                                         height: 27, target: self, action: #selector(geminiCreateSlotTapped))
+        let restoreBtn = GlassPillButton(title: "恢复当前凭证", symbol: "key.fill", tone: .glass,
+                                         height: 27, target: self, action: #selector(geminiRestoreActiveTapped))
+        let refreshBtn = GlassPillButton(title: "刷新", symbol: "arrow.clockwise", tone: .glass,
+                                         height: 27, target: self, action: #selector(geminiRefreshTapped))
+        geminiActionButtons.append(contentsOf: [launchBtn, newSlotBtn, restoreBtn, refreshBtn])
+
+        let actionRow = GlassUI.hStack([launchBtn, newSlotBtn, restoreBtn, refreshBtn, GlassUI.spacer()], spacing: 7)
+
+        let statusLbl = GlassUI.label("", size: 11.5, color: .secondaryLabelColor)
+        statusLbl.maximumNumberOfLines = 2
+        statusLbl.lineBreakMode = .byWordWrapping
+        statusLbl.isHidden = true
+        geminiStatusLabel = statusLbl
+
+        let profilesCard = glassSectionCard(
+            title: "已识别账号槽位与快捷切号（零钥匙串弹窗 · 不查额度）",
+            rows: [profilesStack, actionRow, statusLbl],
+            addDividers: true
+        )
+
+        let keepToggle = GlassSwitchControl(
+            title: "启动 Gemini 时自动校验并恢复凭证快照",
+            subtitle: "当槽位 auth 文件或 account_config 丢失时，自动从本地快照还原，避免重新登录",
+            on: prefs.geminiKeepLoginEnabled,
+            target: self,
+            action: #selector(toggleGeminiKeepLogin(_:))
+        )
+        geminiKeepLoginToggle = keepToggle
+
+        let backupToggle = GlassSwitchControl(
+            title: "本地自动保留 auth 凭证快照（0600 权限）",
+            subtitle: "Gemini 退出或切换槽位时自动保存最新加密凭证快照，完全不读取 macOS 钥匙串",
+            on: prefs.geminiAutoBackupSnapshots,
+            target: self,
+            action: #selector(toggleGeminiAutoBackup(_:))
+        )
+        geminiAutoBackupToggle = backupToggle
+
+        let bubbleToggle = GlassSwitchControl(
+            title: "切号或恢复凭证时桌宠气泡提示",
+            subtitle: "切换槽位、新增槽位或自动恢复快照时弹出简短反馈",
+            on: prefs.geminiShowBubbleOnSwitch,
+            target: self,
+            action: #selector(toggleGeminiBubble(_:))
+        )
+        geminiBubbleToggle = bubbleToggle
+
+        let backupStatus = GlassUI.label("尚未生成本地快照", size: 11, color: .secondaryLabelColor)
+        backupStatus.maximumNumberOfLines = 2
+        backupStatus.lineBreakMode = .byWordWrapping
+        geminiBackupStatusLabel = backupStatus
+
+        let backupNowBtn = GlassPillButton(title: "立即备份全部槽位", symbol: "externaldrive.badge.plus", tone: .glass,
+                                           height: 25, target: self, action: #selector(geminiBackupAllTapped))
+        geminiActionButtons.append(backupNowBtn)
+        let backupRow = GlassUI.hStack([backupStatus, GlassUI.spacer(), backupNowBtn], spacing: 8)
+
+        let tip = GlassUI.label(
+            "说明：每个槽位（user1、user2…）对应 Gemini.app 内一个独立账号；你可以点击「改名」为各槽位设置易记昵称，点击「新增槽位登录」开辟新槽位时不会影响已有账号。",
+            size: 11, color: .secondaryLabelColor
+        )
+        tip.maximumNumberOfLines = 3
+        tip.lineBreakMode = .byWordWrapping
+
+        let protectionCard = glassSectionCard(
+            title: "防掉登与快照保护",
+            rows: [keepToggle, backupToggle, bubbleToggle, backupRow, tip],
+            addDividers: true
+        )
+
+        updateGeminiSection()
+        return sectionStack([profilesCard, protectionCard])
+    }
+
     private func buildAboutSection() -> NSView {
         let privacyBadge = GlassBadgeView()
-        privacyBadge.configure(text: "纯本地运行 · 不联网", color: .systemGreen, showsDot: true)
+        privacyBadge.configure(text: "本地常驻 · 零 AM 后台", color: .systemGreen, showsDot: true)
 
         let heroRow = GlassUI.hStack([
             LuckyPetBrandBadge(size: 48),
             GlassUI.vStack([
                 GlassUI.label("LuckyPet", size: 17, weight: .semibold),
-                GlassUI.label("版本 \(appVersion()) · 原生 macOS 桌宠与外设电量助手", size: 12, color: .secondaryLabelColor)
+                GlassUI.label("版本 \(appVersion()) · 原生 macOS 桌宠、外设电量与账号凭证助手", size: 12, color: .secondaryLabelColor)
             ], spacing: 3),
             GlassUI.spacer(),
             privacyBadge
@@ -871,6 +1426,28 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         lowBatteryAlertToggle?.state = prefs.lowBatteryAlertEnabled ? .on : .off
         lowBatteryAlertToggle?.needsDisplay = true
         batterySelectionLabel?.stringValue = prefs.batteryDeviceName ?? "MCHOSE A5 Pro Max"
+
+        agKeepLoginToggle?.state = prefs.antigravityKeepLoginEnabled ? .on : .off
+        agKeepLoginToggle?.needsDisplay = true
+        agAutoBackupToggle?.state = prefs.antigravityAutoBackupCredentials ? .on : .off
+        agAutoBackupToggle?.needsDisplay = true
+        agBubbleToggle?.state = prefs.antigravityShowBubbleOnSwitch ? .on : .off
+        agBubbleToggle?.needsDisplay = true
+        agDisableAMBgToggle?.state = prefs.antigravityDisableAMBackground ? .on : .off
+        agDisableAMBgToggle?.needsDisplay = true
+        let target = AntigravitySwitchTarget(rawValue: prefs.antigravitySwitchTarget) ?? .all
+        for (t, btn) in agTargetButtons {
+            btn.tone = (t == target) ? .accent : .glass
+        }
+        updateAntigravitySection()
+
+        geminiKeepLoginToggle?.state = prefs.geminiKeepLoginEnabled ? .on : .off
+        geminiKeepLoginToggle?.needsDisplay = true
+        geminiAutoBackupToggle?.state = prefs.geminiAutoBackupSnapshots ? .on : .off
+        geminiAutoBackupToggle?.needsDisplay = true
+        geminiBubbleToggle?.state = prefs.geminiShowBubbleOnSwitch ? .on : .off
+        geminiBubbleToggle?.needsDisplay = true
+        updateGeminiSection()
     }
 
     private func reloadDisplays(selectedDisplayID: UInt32?) {
@@ -914,7 +1491,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     private func appVersion() -> String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.4.1"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.5.2"
     }
 
     // MARK: - 动作
@@ -942,6 +1519,97 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     @objc private func toggleMouseBattery(_ b: NSButton) { commit { $0.showMouseBattery = (b.state == .on) } }
     @objc private func toggleLowBatteryAlert(_ b: NSButton) { commit { $0.lowBatteryAlertEnabled = (b.state == .on) } }
     @objc private func toggleLaunch(_ b: NSButton) { commit { $0.launchAtLogin = (b.state == .on) } }
+    @objc private func toggleAGKeepLogin(_ b: NSButton) { commit { $0.antigravityKeepLoginEnabled = (b.state == .on) } }
+    @objc private func toggleAGAutoBackup(_ b: NSButton) { commit { $0.antigravityAutoBackupCredentials = (b.state == .on) } }
+    @objc private func toggleAGBubble(_ b: NSButton) { commit { $0.antigravityShowBubbleOnSwitch = (b.state == .on) } }
+    @objc private func toggleAGDisableAMBg(_ b: NSButton) {
+        let on = (b.state == .on)
+        commit { $0.antigravityDisableAMBackground = on }
+        if on { onAntigravityStopAMBackground?() }
+    }
+
+    @objc private func antigravityTargetTapped(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue,
+              let target = AntigravitySwitchTarget(rawValue: raw) else { return }
+        for (t, btn) in agTargetButtons {
+            btn.tone = (t == target) ? .accent : .glass
+        }
+        commit { $0.antigravitySwitchTarget = target.rawValue }
+    }
+
+    @objc private func antigravitySwitchTapped(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue,
+              let account = agAccountIndex[id] else { return }
+        onAntigravitySwitch?(account)
+    }
+
+    @objc private func antigravityLaunchAppTapped() { onAntigravityLaunch?(.app) }
+    @objc private func antigravityLaunchIDETapped() { onAntigravityLaunch?(.ide) }
+    @objc private func antigravityRefreshTapped() { onAntigravityRefresh?() }
+    @objc private func antigravityRestoreTapped() { onAntigravityRestore?() }
+    @objc private func antigravityLoginTapped() { onAntigravityLogin?() }
+    @objc private func antigravityBackupTapped() { onAntigravityBackup?() }
+    @objc private func antigravityRestoreBackupTapped() { onAntigravityRestoreBackup?() }
+    @objc private func antigravityStopBgTapped() { onAntigravityStopAMBackground?() }
+
+    @objc private func antigravityChooseCLITapped() {
+        let panel = NSOpenPanel()
+        panel.title = "选择 am 可执行文件或 Antigravity Manager.app"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        if panel.runModal() == .OK, let url = panel.url {
+            commit { $0.antigravityCLIPath = url.path }
+        }
+    }
+
+    @objc private func antigravityResetCLITapped() {
+        commit { $0.antigravityCLIPath = "" }
+    }
+
+    @objc private func toggleGeminiKeepLogin(_ b: NSButton) { commit { $0.geminiKeepLoginEnabled = (b.state == .on) } }
+    @objc private func toggleGeminiAutoBackup(_ b: NSButton) { commit { $0.geminiAutoBackupSnapshots = (b.state == .on) } }
+    @objc private func toggleGeminiBubble(_ b: NSButton) { commit { $0.geminiShowBubbleOnSwitch = (b.state == .on) } }
+
+    @objc private func geminiSwitchTapped(_ sender: NSButton) {
+        guard let alias = sender.identifier?.rawValue else { return }
+        onGeminiSwitch?(alias)
+    }
+
+    @objc private func geminiRenameTapped(_ sender: NSButton) {
+        guard let alias = sender.identifier?.rawValue else { return }
+        let current = prefs?.geminiProfileLabels[alias] ?? ""
+        let alert = NSAlert()
+        alert.messageText = "设置槽位备注（\(alias)）"
+        alert.informativeText = "例如填写「主号」「工作号」或邮箱前缀；留空则恢复默认名称。"
+        alert.addButton(withTitle: "保存")
+        alert.addButton(withTitle: "取消")
+
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.stringValue = current
+        field.placeholderString = "例如：主号"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+
+        if alert.runModal() == .alertFirstButtonReturn {
+            let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            commit { p in
+                if trimmed.isEmpty {
+                    p.geminiProfileLabels.removeValue(forKey: alias)
+                } else {
+                    p.geminiProfileLabels[alias] = trimmed
+                }
+            }
+        }
+    }
+
+    @objc private func geminiLaunchTapped() { onGeminiLaunch?() }
+    @objc private func geminiCreateSlotTapped() { onGeminiCreateSlot?() }
+    @objc private func geminiRestoreActiveTapped() { onGeminiRestoreActive?() }
+    @objc private func geminiRefreshTapped() { onGeminiRefresh?() }
+    @objc private func geminiBackupAllTapped() { onGeminiBackupAll?() }
 
     @objc private func stepperChanged(_ s: NSStepper) {
         let v = max(1, min(240, s.integerValue))
