@@ -25,7 +25,7 @@ struct ClipLibrary {
     var balance: Group
 
     /// 每段素材在 640×360 逻辑画布中的安全可见边界。
-    /// 边界来自超分管线的跨帧 alpha 裁剪范围，含卷积安全余量，适合避让气泡。
+    /// 边界来自动画素材的跨帧 alpha 裁剪范围，含安全余量，适合避让气泡。
     private var animationBoundsByPath: [String: NSRect]
     private var resourceRootURL: URL?
 

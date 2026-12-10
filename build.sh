@@ -45,6 +45,9 @@ cp Info.plist "$APP/Contents/Info.plist"
 cp icon_work/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 cp NOTICE.md LICENSE "$APP/Contents/Resources/"
+if [ -f Assets/hd_manifest.json ]; then
+    cp Assets/hd_manifest.json "$APP/Contents/Resources/hd_manifest.json"
+fi
 
 echo "== 4/5 复制动画素材 =="
 rsync -a Assets/clips/ "$APP/Contents/Resources/clips/"

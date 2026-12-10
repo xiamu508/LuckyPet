@@ -106,6 +106,7 @@ ZIP SHA-256（可选核对）：
 
 - Xcode 命令行工具（Swift 6+）
 - 本地准备 `Assets/clips/`，内容为 1280×720 的 HEVC with Alpha 动画
+- 本地准备 `Assets/hd_manifest.json`（素材安全边界清单，用于气泡避让）
 - 图标资源已包含在 `icon_work/`
 
 然后执行：
@@ -114,7 +115,7 @@ ZIP SHA-256（可选核对）：
 ./build.sh
 ```
 
-产物：`dist/LuckyPet.app`。仓库不包含动画素材、模型、Python 环境或缓存。
+产物：`dist/LuckyPet.app`。仓库不包含动画素材、Python 环境或缓存。
 
 ## 配置
 

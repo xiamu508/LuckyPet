@@ -317,8 +317,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 ((observation["rate"] as? Float ?? 0) > 0) &&
                 (observation["readyForDisplay"] as? Bool == true) &&
                 (observation["itemStatus"] as? Int == 1) &&
-                ((observation["videoWidth"] as? CGFloat) == 2560) &&
-                ((observation["videoHeight"] as? CGFloat) == 1440) &&
+                ((observation["videoWidth"] as? CGFloat) == 1280) &&
+                ((observation["videoHeight"] as? CGFloat) == 720) &&
                 ((observation["backingScale"] as? CGFloat) == (observation["layerScale"] as? CGFloat)) &&
                 ((observation["error"] as? String) == "")
             }
