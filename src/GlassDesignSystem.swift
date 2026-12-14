@@ -500,11 +500,17 @@ final class GlassPillButton: NSButton {
         case danger
     }
 
+    override var isEnabled: Bool {
+        didSet { needsDisplay = true }
+    }
+    override var title: String {
+        didSet { invalidateIntrinsicContentSize(); needsDisplay = true }
+    }
     var tone: Tone {
         didSet { needsDisplay = true }
     }
     var symbolName: String? {
-        didSet { updateSymbol(); needsDisplay = true }
+        didSet { updateSymbol(); invalidateIntrinsicContentSize(); needsDisplay = true }
     }
     var symbolOnTrailing: Bool = false {
         didSet { needsDisplay = true }

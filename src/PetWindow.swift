@@ -1,9 +1,19 @@
 import Cocoa
 import AVFoundation
 
-/// 桌宠主窗口：透明、无边框、置顶，自行处理拖动与抛掷物理。
+/// 桌宠主窗口：透明、无边框、非激活浮动面板，跨桌面空间/全屏应用跟随，自行处理拖动与抛掷物理。
 @MainActor
-final class PetWindow: NSWindow {
+final class PetWindow: NSPanel {
+
+    /// 常规显示时的空间策略：跟随所有桌面空间与全屏应用，不参与 Mission Control 缩放与窗口循环。
+    static let stickyCollectionBehavior: NSWindow.CollectionBehavior = [
+        .canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle
+    ]
+
+    /// 从隐藏/锁屏/旧空间恢复时先显式迁移到当前活跃空间，再切回全空间跟随，避免 WindowServer 保留旧空间绑定。
+    static let activeSpaceJoinBehavior: NSWindow.CollectionBehavior = [
+        .moveToActiveSpace, .stationary, .fullScreenAuxiliary, .ignoresCycle
+    ]
 
     /// 每个播放槽都有自己的播放器和图层。切换素材时先在闲置槽解码首帧，再做短交叉淡化，
     /// 这样旧动作的最后一帧会一直垫在下面，不会因为 removeAllItems() 暴露透明空帧。
@@ -150,7 +160,24 @@ final class PetWindow: NSWindow {
 
     private var placementScreen: NSScreen? {
         let center = NSPoint(x: visiblePetFrame.midX, y: visiblePetFrame.midY)
-        return NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? screen ?? NSScreen.main
+        return NSScreen.screens.first(where: { $0.frame.contains(center) })
+            ?? screen
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+    }
+
+    /// 返回用户当前正在操作的屏幕（优先显式触发屏幕，其次鼠标指针所在屏幕，最后回退主屏）。
+    static func activeUserScreen(preferredScreen: NSScreen? = nil) -> NSScreen? {
+        if let preferredScreen,
+           let id = displayID(for: preferredScreen),
+           let live = screen(forDisplayID: id) {
+            return live
+        }
+        let mouse = NSEvent.mouseLocation
+        if let cursorScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) {
+            return cursorScreen
+        }
+        return NSScreen.main ?? NSScreen.screens.first
     }
 
     /// 当前桌宠所在的显示器 ID。显示器 ID 是 macOS 为每块屏幕分配的稳定标识，
@@ -221,14 +248,17 @@ final class PetWindow: NSWindow {
         let w = initialCanvasWidth * initialScale
         let h = initialCanvasHeight * initialScale + Self.bubbleArea
         super.init(contentRect: NSRect(x: 0, y: 0, width: w, height: h),
-                   styleMask: [.borderless],
+                   styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered,
                    defer: false)
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
+        hidesOnDeactivate = false
+        // 注意：NSPanel 设置 isFloatingPanel 会把 level 重置为 .floating，必须先设它再设目标 level。
+        isFloatingPanel = prefs.alwaysOnTop
         level = prefs.alwaysOnTop ? .statusBar : .normal
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        collectionBehavior = Self.stickyCollectionBehavior
         isReleasedWhenClosed = false
         ignoresMouseEvents = false
         acceptsMouseMovedEvents = true
@@ -253,7 +283,7 @@ final class PetWindow: NSWindow {
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
     // MARK: - 几何
@@ -471,9 +501,103 @@ final class PetWindow: NSWindow {
         prefs.save()
     }
 
+    /// 同步窗口层级、浮动属性与全空间跟随标志（先设 isFloatingPanel 再设 level）。
+    func syncWindowLevelAndBehavior() {
+        hidesOnDeactivate = false
+        isFloatingPanel = prefs.alwaysOnTop
+        level = prefs.alwaysOnTop ? .statusBar : .normal
+        if collectionBehavior != Self.stickyCollectionBehavior {
+            collectionBehavior = Self.stickyCollectionBehavior
+        }
+    }
+
+    /// 将桌宠窗口附着并显示到用户当前正在使用的桌面空间或全屏应用界面。
+    func presentOnActiveSpace(forceReattach: Bool = false) {
+        let shouldReattach = forceReattach || !isVisible || !isOnActiveSpace
+        if shouldReattach && isVisible {
+            // 先摘除旧空间绑定，避免 WindowServer/SkyLight 在锁屏或长时隐藏后仍把窗口留在原 Space。
+            orderOut(nil)
+        }
+        hidesOnDeactivate = false
+        isFloatingPanel = prefs.alwaysOnTop
+        level = prefs.alwaysOnTop ? .statusBar : .normal
+        if shouldReattach {
+            collectionBehavior = Self.activeSpaceJoinBehavior
+            orderFrontRegardless()
+            collectionBehavior = Self.stickyCollectionBehavior
+            orderFrontRegardless()
+        } else {
+            if collectionBehavior != Self.stickyCollectionBehavior {
+                collectionBehavior = Self.stickyCollectionBehavior
+            }
+            if prefs.alwaysOnTop {
+                orderFrontRegardless()
+            }
+        }
+        videoHost.updateBackingScale()
+    }
+
+    /// 隐藏桌宠：中止提醒/物理动效、暂停解码器节省能耗，再从桌面移除窗口。
+    func hideFromDesktop() {
+        if isReminderActive {
+            cancelReminder()
+        }
+        hideBubble()
+        cancelTransition()
+        stopPhysics()
+        pointerIsDown = false
+        lastDragSamples.removeAll()
+        for slot in playbackSlots {
+            slot.player.pause()
+        }
+        ignoresMouseEvents = true
+        orderOut(nil)
+    }
+
+    /// 显示桌宠到当前活跃桌面/全屏窗口；如未固定显示器且跨屏操作，优先跟随用户当前屏幕。
+    func showOnActiveSpace(preferredScreen: NSScreen? = nil, forceReloadPlayback: Bool = true) {
+        if !isReminderActive {
+            if let targetScreen = preferredScreen,
+               let targetID = Self.displayID(for: targetScreen),
+               currentDisplayID != targetID {
+                _ = moveToDisplay(targetID)
+            } else if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(visiblePetFrame) }) {
+                placeAtDefaultPosition(on: preferredScreen ?? Self.activeUserScreen())
+            }
+            keepFullyOnScreen()
+        }
+        presentOnActiveSpace(forceReattach: true)
+        if forceReloadPlayback {
+            playIdle(smooth: false, forceReload: true)
+        } else {
+            ensurePlaybackAlive()
+        }
+        updatePointerHitTesting()
+    }
+
+    /// 锁屏/休眠唤醒或空间切换后检查视频解码与循环状态，必要时恢复播放避免停帧或空白。
+    func ensurePlaybackAlive() {
+        guard isVisible else { return }
+        guard transitionTargetIndex == nil else { return }
+        let itemFailed = player.currentItem?.status == .failed
+        let looperFailed = currentLoop && activeSlot.looper?.status == .failed
+        let missingItem = player.currentItem == nil
+        if itemFailed || looperFailed || missingItem {
+            if let url = currentURL {
+                play(url: url, loop: currentLoop, rate: currentRate, state: state, forceReload: true)
+            } else {
+                playIdle(smooth: false, forceReload: true)
+            }
+            return
+        }
+        if player.rate <= 0 || player.timeControlStatus == .paused {
+            player.playImmediately(atRate: currentRate)
+        }
+    }
+
     func applyAlwaysOnTop(_ on: Bool) {
         prefs.alwaysOnTop = on
-        level = on ? .statusBar : .normal
+        syncWindowLevelAndBehavior()
         if on && isVisible { orderFrontRegardless() }
         prefs.save()
     }
@@ -667,6 +791,12 @@ final class PetWindow: NSWindow {
     private func reminderEaseInOut(_ progress: CGFloat) -> CGFloat {
         let t = min(max(progress, 0), 1)
         return t * t * (3 - 2 * t)
+    }
+
+    /// 隐藏桌宠前中止正在进行的提醒动效，恢复原尺寸和位置以便下次显示时正常出现。
+    func cancelReminder() {
+        guard isReminderActive else { return }
+        finishReminder()
     }
 
     private func finishReminder() {
@@ -864,8 +994,11 @@ final class PetWindow: NSWindow {
     }
 
     func play(url: URL, loop: Bool, rate: Float = 1.0, state: String,
+              forceReload: Bool = false,
               onFinished: (() -> Void)? = nil) {
-        if currentURL == url, loop == currentLoop, player.rate > 0,
+        if !forceReload, currentURL == url, loop == currentLoop, player.rate > 0,
+           player.currentItem?.status != .failed,
+           (!loop || activeSlot.looper?.status != .failed),
            transitionTargetIndex == nil, onFinished == nil { return }
         cancelTransition()
         reset(inactiveSlot)
@@ -926,6 +1059,11 @@ final class PetWindow: NSWindow {
          "videoHeight": player.currentItem?.presentationSize.height ?? 0,
          "looperStatus": activeSlot.looper?.status.rawValue ?? -1,
          "windowVisible": isVisible,
+         "onActiveSpace": isOnActiveSpace,
+         "hasCanJoinAllSpaces": collectionBehavior.contains(.canJoinAllSpaces),
+         "hasFullScreenAuxiliary": collectionBehavior.contains(.fullScreenAuxiliary),
+         "windowLevel": level.rawValue,
+         "isNonActivatingPanel": styleMask.contains(.nonactivatingPanel),
          "error": player.currentItem?.error?.localizedDescription ?? ""]
     }
 
@@ -957,12 +1095,12 @@ final class PetWindow: NSWindow {
         }
     }
 
-    func playIdle(smooth: Bool = false) {
+    func playIdle(smooth: Bool = false, forceReload: Bool = false) {
         guard let url = library.idle.pick() else { return }
-        if smooth {
+        if smooth && !forceReload {
             playSmooth(url: url, loop: true, rate: 1.0, state: "idle")
         } else {
-            play(url: url, loop: true, rate: 1.0, state: "idle")
+            play(url: url, loop: true, rate: 1.0, state: "idle", forceReload: forceReload)
         }
     }
 
@@ -1136,8 +1274,8 @@ final class PetWindow: NSWindow {
         placeAtDefaultPosition()
     }
 
-    func placeAtDefaultPosition() {
-        guard let scr = screen ?? NSScreen.main else { return }
+    func placeAtDefaultPosition(on targetScreen: NSScreen? = nil) {
+        guard let scr = targetScreen ?? screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         let f = scr.visibleFrame
         setFrameOrigin(constrainedOrigin(NSPoint(x: f.maxX - frame.width - 60, y: f.minY + 20), on: scr))
     }

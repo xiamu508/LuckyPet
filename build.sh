@@ -10,8 +10,9 @@ CACHE="$PWD/.cache/swift"
 mkdir -p "$CACHE"
 export CLANG_MODULE_CACHE_PATH="$CACHE"
 
-if [ ! -d Assets/clips ] || ! find Assets/clips -type f -name '*.mov' -print -quit | grep -q .; then
-    echo "缺少 Assets/clips/*.mov，请先准备 1280×720 的 HEVC with Alpha 动画素材。" >&2
+CLIPS_DIR="${LUCKY_PET_CLIPS_DIR:-Assets/clips}"
+if [ ! -d "$CLIPS_DIR" ] || ! find "$CLIPS_DIR" -type f -name '*.mov' -print -quit | grep -q .; then
+    echo "缺少动画素材目录 $CLIPS_DIR/*.mov，请先准备 1280×720 的 HEVC with Alpha 动画素材（或设置 LUCKY_PET_CLIPS_DIR）。" >&2
     exit 1
 fi
 
@@ -50,7 +51,7 @@ if [ -f Assets/hd_manifest.json ]; then
 fi
 
 echo "== 4/5 复制动画素材 =="
-rsync -a Assets/clips/ "$APP/Contents/Resources/clips/"
+rsync -a "$CLIPS_DIR/" "$APP/Contents/Resources/clips/"
 
 echo "== 5/5 ad-hoc 签名 =="
 codesign --force --deep --sign - "$APP" 2>&1 | tail -2

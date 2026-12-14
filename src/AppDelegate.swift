@@ -26,6 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private let gemini = GeminiDesktopAccountManager()
     private var idleTimer: Timer?
     private var hidePet = false
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
+    private var spaceSyncToken = 0
 
     // MARK: - 生命周期
 
@@ -39,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if let displayID = prefs.preferredDisplayID {
             _ = pet.moveToDisplay(displayID)
         }
-        pet.orderFrontRegardless()
+        pet.presentOnActiveSpace(forceReattach: true)
         pet.playIdle()
 
         if let testDirectory = ProcessInfo.processInfo.environment["PET_RENDER_TEST_DIR"] {
@@ -77,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                                 selectedName: prefs.batteryDeviceName,
                                 lowBatteryAlertEnabled: prefs.lowBatteryAlertEnabled)
         settings.onManageBattery = { [weak self] in self?.actionManageBattery() }
+        settings.onTogglePetVisibility = { [weak self] in self?.actionToggleVisible() }
         settings.onEnterBatterySection = { [weak self] in self?.deviceBattery.refresh() }
         wireAntigravity()
         wireGemini()
@@ -85,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         NotificationCenter.default.addObserver(
             self, selector: #selector(screenChanged),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        installSpaceAndWakeObservers()
 
         if ProcessInfo.processInfo.environment["PET_SELFTEST"] == "1" {
             runSelfTest()
@@ -376,6 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        removeSpaceAndWakeObservers()
         antigravity.stop()
         gemini.stop()
         deviceBattery.setEnabled(false)
@@ -395,16 +401,123 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     @objc private func screenChanged() {
         guard let pet else { return }
         guard !pet.isReminderActive else { return }
+        syncPetDisplayAndBounds()
+        if !hidePet, !reminder.isScreenLocked {
+            pet.presentOnActiveSpace(forceReattach: !pet.isVisible || !pet.isOnActiveSpace)
+            pet.ensurePlaybackAlive()
+        }
+    }
+
+    private func syncPetDisplayAndBounds() {
+        guard let pet, !pet.isReminderActive else { return }
         if let displayID = prefs.preferredDisplayID,
            PetWindow.screen(forDisplayID: displayID) != nil,
            pet.currentDisplayID != displayID {
             _ = pet.moveToDisplay(displayID)
             return
         }
-        if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(pet.frame) }) {
+        if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(pet.visiblePetFrame) }) {
             pet.keepFullyOnScreen()
         } else {
-            pet.placeAtDefaultPosition()
+            pet.placeAtDefaultPosition(on: PetWindow.activeUserScreen())
+        }
+    }
+
+    private func installSpaceAndWakeObservers() {
+        guard workspaceObservers.isEmpty && distributedObservers.isEmpty else { return }
+        let ws = NSWorkspace.shared.notificationCenter
+        let spaceObs = ws.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleActiveSpaceDidChange() }
+        }
+        let screensWakeObs = ws.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleSessionWakeOrUnlock(reason: "screensDidWake") }
+        }
+        let sysWakeObs = ws.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleSessionWakeOrUnlock(reason: "systemDidWake") }
+        }
+        let sessionActiveObs = ws.addObserver(
+            forName: NSWorkspace.sessionDidBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleSessionWakeOrUnlock(reason: "sessionDidBecomeActive") }
+        }
+        workspaceObservers = [spaceObs, screensWakeObs, sysWakeObs, sessionActiveObs]
+
+        let dist = DistributedNotificationCenter.default()
+        let unlockObs = dist.addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleSessionWakeOrUnlock(reason: "screenIsUnlocked") }
+        }
+        let saverStopObs = dist.addObserver(
+            forName: Notification.Name("com.apple.screensaver.didstop"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleSessionWakeOrUnlock(reason: "screensaverDidStop") }
+        }
+        distributedObservers = [unlockObs, saverStopObs]
+    }
+
+    private func removeSpaceAndWakeObservers() {
+        let ws = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers { ws.removeObserver(obs) }
+        workspaceObservers.removeAll()
+        let dist = DistributedNotificationCenter.default()
+        for obs in distributedObservers { dist.removeObserver(obs) }
+        distributedObservers.removeAll()
+    }
+
+    private func handleActiveSpaceDidChange() {
+        guard let pet, !hidePet, !reminder.isScreenLocked else { return }
+        let needsReattach = !pet.isVisible || !pet.isOnActiveSpace
+        if needsReattach {
+            NSLog("[Pet] 空间切换后桌宠未在当前活跃桌面（visible=%@ onActiveSpace=%@），重新附着",
+                  String(pet.isVisible), String(pet.isOnActiveSpace))
+        }
+        pet.presentOnActiveSpace(forceReattach: needsReattach)
+        pet.ensurePlaybackAlive()
+        scheduleSpaceFollowVerify(delays: [0.25], forceFirstReattach: false)
+    }
+
+    private func handleSessionWakeOrUnlock(reason: String) {
+        guard !hidePet else { return }
+        NSLog("[Pet] 检测到唤醒/解锁（%@），安排桌面空间与视频渲染恢复", reason)
+        // 解锁/唤醒后 WindowServer 恢复 Space 需要短暂时间，分两阶段检查并在首次强制重附着。
+        scheduleSpaceFollowVerify(delays: [0.35, 1.2], forceFirstReattach: true)
+    }
+
+    private func scheduleSpaceFollowVerify(delays: [TimeInterval], forceFirstReattach: Bool) {
+        spaceSyncToken &+= 1
+        let token = spaceSyncToken
+        for (index, delay) in delays.enumerated() {
+            let force = forceFirstReattach && index == 0
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self,
+                      self.spaceSyncToken == token,
+                      let pet = self.pet,
+                      !self.hidePet,
+                      !self.reminder.isScreenLocked else { return }
+                self.syncPetDisplayAndBounds()
+                let reattach = force || !pet.isVisible || !pet.isOnActiveSpace
+                pet.presentOnActiveSpace(forceReattach: reattach)
+                pet.ensurePlaybackAlive()
+            }
         }
     }
 
@@ -608,7 +721,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         guard let reminder else { return }
 
         // 精简状态摘要行（合并标题、倒计时与今日次数）
-        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.5.2"
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.5.3"
         let statusText: String
         if !prefs.reminderEnabled {
             statusText = "提醒已关闭"
@@ -626,6 +739,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         header.isEnabled = false
         menu.addItem(header)
         menu.addItem(.separator())
+        if hidePet {
+            menu.addItem(item("显示桌宠", #selector(actionToggleVisible), "h"))
+            menu.addItem(.separator())
+        }
 
         // 设备与电量（保留核心快捷开关，详情状态合并一行）
         let batteryToggle = item("显示设备电量", #selector(actionToggleMouseBattery), "")
@@ -745,7 +862,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         menu.addItem(geminiAccountMenuItem())
         menu.addItem(item("提醒设置…", #selector(actionSettings), ""))
         menu.addItem(displayAssignmentMenuItem())
-        menu.addItem(item("隐藏桌宠", #selector(actionToggleVisible), ""))
+        menu.addItem(item(hidePet ? "显示桌宠" : "隐藏桌宠", #selector(actionToggleVisible), ""))
         menu.addItem(.separator())
         menu.addItem(item("退出", #selector(actionQuit), ""))
         menu.popUp(positioning: nil, at: screenPoint, in: nil)
@@ -789,7 +906,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     @objc private func actionPat() {
-        guard !pet.isReminderActive else { return }
+        guard !hidePet, !pet.isReminderActive else { return }
         pet.playClick()
         let text = prefs.clickMessages.randomElement() ?? "喵～"
         pet.showBubble(text: text, duration: 8)
@@ -816,16 +933,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     @objc private func actionToggleVisible() {
-        guard !pet.isReminderActive else { return }
         hidePet.toggle()
         if hidePet {
-            pet.orderOut(nil)
-            pet.hideBubble()
+            spaceSyncToken &+= 1
+            pet.hideFromDesktop()
         } else {
-            pet.orderFrontRegardless()
-            pet.keepFullyOnScreen()
-            pet.playIdle()
+            let targetScreen: NSScreen?
+            if let displayID = prefs.preferredDisplayID,
+               let pinned = PetWindow.screen(forDisplayID: displayID) {
+                targetScreen = pinned
+            } else {
+                targetScreen = PetWindow.activeUserScreen()
+            }
+            pet.showOnActiveSpace(preferredScreen: targetScreen, forceReloadPlayback: true)
+            scheduleSpaceFollowVerify(delays: [0.25], forceFirstReattach: false)
         }
+        settings.updatePetVisibility(hidden: hidePet)
+        if statusPopover?.isShown == true { statusPopover?.refresh() }
     }
 
     @objc private func actionScale(_ sender: NSMenuItem) {
@@ -869,6 +993,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     private func openSettings(initialSection: SettingsWindowController.Section?) {
+        settings.updatePetVisibility(hidden: hidePet)
         settings.show(prefs: prefs,
                       initialSection: initialSection,
                       onChange: { [weak self] newPrefs in
@@ -1220,7 +1345,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func deliverReminder(_ text: String) {
         // 锁屏/息屏期间绝不弹出气泡、不发系统通知、不播提示音
         guard !reminder.isScreenLocked else { return }
-        pet.showReminder(text: text, duration: TimeInterval(prefs.breakSeconds))
+        if !hidePet {
+            pet.presentOnActiveSpace(forceReattach: !pet.isVisible || !pet.isOnActiveSpace)
+            pet.ensurePlaybackAlive()
+            pet.showReminder(text: text, duration: TimeInterval(prefs.breakSeconds))
+        }
 
         if prefs.playSound {
             NSSound(named: NSSound.Name("Glass"))?.play()
@@ -1245,6 +1374,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             NSSound(named: NSSound.Name("Glass"))?.play()
         }
         if !hidePet {
+            pet.presentOnActiveSpace(forceReattach: !pet.isVisible || !pet.isOnActiveSpace)
+            pet.ensurePlaybackAlive()
             let bubbleText: String
             if alerts.count == 1, let first = alerts.first {
                 bubbleText = "主人，\(first.deviceName) 电量只剩 \(first.percent)% 啦，记得充电喵～"

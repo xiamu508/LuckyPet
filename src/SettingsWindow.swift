@@ -60,6 +60,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var onFireNow: (() -> Void)?
     private var onQuit: (() -> Void)?
     var onManageBattery: (() -> Void)?
+    var onTogglePetVisibility: (() -> Void)?
     var onEnterBatterySection: (() -> Void)?
     var onEnterAntigravitySection: (() -> Void)?
     var onAntigravityRefresh: (() -> Void)?
@@ -107,6 +108,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var breakBadge: GlassBadgeView?
     private var breakStepper: NSStepper?
 
+    private var petHidden = false
+    private var petVisibilityButton: GlassPillButton?
+    private var petVisibilitySubtitleLabel: NSTextField?
     private var displayPopup: NSPopUpButton?
     private var scaleSlider: NSSlider?
     private var scaleBadge: GlassBadgeView?
@@ -397,6 +401,17 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         return GlassUI.hStack([icon, infoStack, GlassUI.spacer(), btn], spacing: 10, alignment: .centerY)
     }
 
+    func updatePetVisibility(hidden: Bool) {
+        petHidden = hidden
+        petVisibilityButton?.title = hidden ? "显示桌宠" : "隐藏桌宠"
+        petVisibilityButton?.symbolName = hidden ? "eye" : "eye.slash"
+        petVisibilityButton?.tone = hidden ? .accent : .glass
+        petVisibilityButton?.toolTip = hidden ? "点击显示桌宠" : "点击隐藏桌宠"
+        petVisibilitySubtitleLabel?.stringValue = hidden
+            ? "当前已隐藏，点击右侧按钮恢复显示（久坐提醒通知仍正常工作）"
+            : "当前正在桌面显示，需要专注时可一键隐藏"
+    }
+
     func updateBatterySelection(_ updated: Preferences) {
         prefs?.batteryDeviceID = updated.batteryDeviceID
         prefs?.batteryDeviceName = updated.batteryDeviceName
@@ -434,6 +449,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if let initialSection {
             selectSection(initialSection)
         }
+        window?.collectionBehavior.insert(.moveToActiveSpace)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -964,6 +980,33 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     private func buildPetSection(_ prefs: Preferences) -> NSView {
+        let visSubtitle = GlassUI.label(
+            petHidden ? "当前已隐藏，点击右侧按钮恢复显示（久坐提醒通知仍正常工作）" : "当前正在桌面显示，需要专注时可一键隐藏",
+            size: 11,
+            color: .secondaryLabelColor
+        )
+        petVisibilitySubtitleLabel = visSubtitle
+
+        let visBtn = GlassPillButton(
+            title: petHidden ? "显示桌宠" : "隐藏桌宠",
+            symbol: petHidden ? "eye" : "eye.slash",
+            tone: petHidden ? .accent : .glass,
+            height: 26,
+            target: self,
+            action: #selector(togglePetVisibilityTapped)
+        )
+        visBtn.toolTip = petHidden ? "点击显示桌宠" : "点击隐藏桌宠"
+        petVisibilityButton = visBtn
+
+        let visibilityRow = GlassUI.hStack([
+            GlassUI.vStack([
+                GlassUI.label("桌面宠物显示", size: 13),
+                visSubtitle
+            ], spacing: 2),
+            GlassUI.spacer(),
+            visBtn
+        ], spacing: 10)
+
         let popup = NSPopUpButton()
         popup.controlSize = .small
         popup.target = self
@@ -1013,7 +1056,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         let scalePresetsRow = GlassUI.hStack(scalePills, spacing: 6)
 
-        let appearanceCard = glassSectionCard(title: "显示与尺寸", rows: [displayRow, sliderRow, scalePresetsRow])
+        let appearanceCard = glassSectionCard(title: "显示与尺寸", rows: [visibilityRow, displayRow, sliderRow, scalePresetsRow])
 
         let top = GlassSwitchControl(
             title: "始终置顶",
@@ -1408,6 +1451,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         breakBadge?.configure(text: "\(prefs.breakSeconds) 秒", color: .controlAccentColor, showsDot: false)
         breakStepper?.integerValue = prefs.breakSeconds
 
+        updatePetVisibility(hidden: petHidden)
         reloadDisplays(selectedDisplayID: prefs.preferredDisplayID)
         scaleSlider?.doubleValue = prefs.petScale
         let pct = Int(round(prefs.petScale * 100))
@@ -1491,7 +1535,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     private func appVersion() -> String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.5.2"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.5.3"
     }
 
     // MARK: - 动作
@@ -1669,6 +1713,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func manageBattery() { onManageBattery?() }
+    @objc private func togglePetVisibilityTapped() { onTogglePetVisibility?() }
     @objc private func doFireNow() { onFireNow?() }
     @objc private func doQuit() { onQuit?() }
     @objc private func doClose() { window?.close() }

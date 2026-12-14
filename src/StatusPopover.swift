@@ -96,6 +96,7 @@ final class StatusPopoverController: NSObject {
 
     // 动态控件引用
     private var statusBadge: GlassBadgeView?
+    private var patButton: GlassPillButton?
     private var visibilityButton: GlassPillButton?
     private var countdownLabel: NSTextField?
     private var cycleSubtitleLabel: NSTextField?
@@ -118,6 +119,7 @@ final class StatusPopoverController: NSObject {
     private var petSummaryLabel: NSTextField?
     private var petChevronButton: GlassPillButton?
     private var petBodyContainer: NSView?
+    private var petVisibilityButton: GlassPillButton?
     private var scaleButtons: [Int: GlassPillButton] = [:]
     private var alwaysOnTopSwitch: GlassSwitchControl?
 
@@ -137,6 +139,8 @@ final class StatusPopoverController: NSObject {
         guard let panel else { return }
         refresh()
         position(panel: panel, relativeTo: button)
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -243,19 +247,21 @@ final class StatusPopoverController: NSObject {
         badge.configure(text: "运行中", color: .systemGreen, showsDot: true)
         statusBadge = badge
 
-        let patBtn = GlassPillButton(title: "", symbol: "hand.tap", tone: .glass, height: 28,
+        let patBtn = GlassPillButton(title: "", symbol: "hand.tap", tone: .glass, height: 26,
                                      target: self, action: #selector(handlePat))
         patBtn.isCircular = true
         patBtn.toolTip = "摸摸头"
-        patBtn.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        patBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        patBtn.widthAnchor.constraint(equalToConstant: 26).isActive = true
+        patBtn.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        patButton = patBtn
 
-        let visBtn = GlassPillButton(title: "", symbol: "eye", tone: .glass, height: 28,
+        let visBtn = GlassPillButton(title: "隐藏桌宠", symbol: "eye.slash", tone: .glass, height: 26,
                                      target: self, action: #selector(handleToggleVisible))
-        visBtn.isCircular = true
-        visBtn.toolTip = "隐藏桌宠"
-        visBtn.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        visBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        visBtn.horizontalPadding = 8
+        visBtn.font = .systemFont(ofSize: 11.5, weight: .medium)
+        visBtn.toolTip = "点击隐藏桌宠"
+        visBtn.setContentHuggingPriority(.required, for: .horizontal)
+        visBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         visibilityButton = visBtn
 
         return GlassUI.hStack([icon, title, badge, GlassUI.spacer(), patBtn, visBtn], spacing: 6)
@@ -443,6 +449,17 @@ final class StatusPopoverController: NSObject {
             headerContent.bottomAnchor.constraint(equalTo: headerBtn.bottomAnchor, constant: -1)
         ])
 
+        let petVisBtn = GlassPillButton(title: "隐藏桌宠", symbol: "eye.slash", tone: .glass, height: 23,
+                                        target: self, action: #selector(handleToggleVisible))
+        petVisBtn.horizontalPadding = 9
+        petVisBtn.toolTip = "点击隐藏桌宠"
+        petVisibilityButton = petVisBtn
+        let visibilityRow = GlassUI.hStack([
+            GlassUI.label("桌宠显示", size: 12, color: .secondaryLabelColor),
+            GlassUI.spacer(),
+            petVisBtn
+        ], spacing: 6)
+
         scaleButtons.removeAll()
         var scaleRowViews: [NSView] = [GlassUI.label("大小", size: 12, color: .secondaryLabelColor), GlassUI.spacer()]
         for (label, pct) in [("小", 45), ("中", 55), ("大", 75), ("特大", 95)] {
@@ -463,7 +480,7 @@ final class StatusPopoverController: NSObject {
         )
         alwaysOnTopSwitch = topSwitch
 
-        let bodyStack = GlassUI.vStack([GlassDividerView(), scaleRow, topSwitch], spacing: 8)
+        let bodyStack = GlassUI.vStack([GlassDividerView(), visibilityRow, scaleRow, topSwitch], spacing: 8)
         bodyStack.isHidden = true
         for item in bodyStack.arrangedSubviews {
             item.widthAnchor.constraint(equalTo: bodyStack.widthAnchor).isActive = true
@@ -510,9 +527,11 @@ final class StatusPopoverController: NSObject {
             statusBadge?.configure(text: "运行中", color: .systemGreen, showsDot: true)
         }
 
-        visibilityButton?.symbolName = snap.hidePet ? "eye.slash" : "eye"
-        visibilityButton?.toolTip = snap.hidePet ? "显示桌宠" : "隐藏桌宠"
-        visibilityButton?.tone = snap.hidePet ? .subtle : .glass
+        patButton?.isEnabled = !snap.hidePet
+        visibilityButton?.title = snap.hidePet ? "显示桌宠" : "隐藏桌宠"
+        visibilityButton?.symbolName = snap.hidePet ? "eye" : "eye.slash"
+        visibilityButton?.toolTip = snap.hidePet ? "点击显示桌宠" : "点击隐藏桌宠"
+        visibilityButton?.tone = snap.hidePet ? .accent : .glass
 
         let total = max(60.0, Double(snap.intervalMinutes) * 60.0)
         if !snap.reminderEnabled {
@@ -614,6 +633,11 @@ final class StatusPopoverController: NSObject {
         petSummaryLabel?.stringValue = "\(visText) · \(snap.alwaysOnTop ? "置顶" : "普通")"
         petChevronButton?.symbolName = petControlsExpanded ? "chevron.up" : "chevron.down"
         petBodyContainer?.isHidden = !petControlsExpanded
+
+        petVisibilityButton?.title = snap.hidePet ? "显示桌宠" : "隐藏桌宠"
+        petVisibilityButton?.symbolName = snap.hidePet ? "eye" : "eye.slash"
+        petVisibilityButton?.toolTip = snap.hidePet ? "点击显示桌宠" : "点击隐藏桌宠"
+        petVisibilityButton?.tone = snap.hidePet ? .accent : .glass
 
         for (tag, btn) in scaleButtons {
             btn.tone = abs(tag - pct) <= 5 ? .accent : .glass
