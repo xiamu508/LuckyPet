@@ -79,10 +79,22 @@ Swift / AppKit 原生实现 · Apple Liquid Glass 界面 · 106 段透明动画 
 
 ### 方式一：下载预编译版本
 
-从 [GitHub Releases](https://github.com/xiamu508/LuckyPet/releases) 下载最新打包的 720p 单文件安装包（如 `LuckyPet-1.5.2-arm64-720p.zip`，约 **373 MiB**，无需分卷）：
+从 [GitHub Releases（v1.5.3）](https://github.com/xiamu508/LuckyPet/releases/tag/v1.5.3) 下载 720p 单文件安装包：
+
+```text
+LuckyPet-1.5.3-arm64-720p.zip
+```
+
+ZIP 约 **373 MiB**，无需分卷：
 
 ```bash
-unzip LuckyPet-*-arm64-720p.zip
+unzip LuckyPet-1.5.3-arm64-720p.zip
+```
+
+ZIP SHA-256（可选核对）：
+
+```text
+364021bb9ccf7a8de4e5edb423ba81f7287a42182dbd07961c79e7479898da87
 ```
 
 把解压出的 `LuckyPet.app` 拖到「应用程序」文件夹。首次打开需 **右键 → 打开**（本项目使用 ad-hoc 签名，未做 Apple 公证）。
